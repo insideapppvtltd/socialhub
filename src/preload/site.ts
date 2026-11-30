@@ -1,14 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { initInstagramNotificationsAndCallDetector } from './instagram'
 
 contextBridge.exposeInMainWorld('socialHubNotification', {
   clicked: () => ipcRenderer.send('social:notification-click'),
-  notify: (data: { title: string; body?: string; tag?: string; icon?: string }) => {
+  notify: (data: { title: string; body?: string; tag?: string; icon?: string; showNative?: boolean }) => {
     if (!data || typeof data !== 'object') return
     ipcRenderer.send('social:chat-notification', {
       title: typeof data.title === 'string' ? data.title : '',
       body: typeof data.body === 'string' ? data.body : '',
       tag: typeof data.tag === 'string' ? data.tag : undefined,
-      icon: typeof data.icon === 'string' ? data.icon : undefined
+      icon: typeof data.icon === 'string' ? data.icon : undefined,
+      showNative: typeof data.showNative === 'boolean' ? data.showNative : undefined
     })
   }
 })
@@ -475,6 +477,12 @@ try {
   initWhatsAppCallDetector()
 } catch (error) {
   console.error('[CALL][PRELOAD] Failed to initialize WhatsApp call detector:', error)
+}
+
+try {
+  initInstagramNotificationsAndCallDetector()
+} catch (error) {
+  console.error('[IG][PRELOAD] Failed to initialize Instagram detector:', error)
 }
 
 // --- Password Manager Support (Auto-detection, Suggestion, and Auto-save) ---

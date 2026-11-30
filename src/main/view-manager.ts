@@ -51,7 +51,14 @@ function isHttpsUrl(raw: string): boolean {
 
 function matchesOrigin(raw: string, expected: string): boolean {
   try {
-    return new URL(raw).origin === new URL(expected).origin
+    const a = new URL(raw)
+    const b = new URL(expected)
+    if (a.origin === b.origin) return true
+    return (
+      a.protocol === b.protocol &&
+      a.port === b.port &&
+      a.hostname.toLowerCase().replace(/^www\./, '') === b.hostname.toLowerCase().replace(/^www\./, '')
+    )
   } catch {
     return false
   }
@@ -114,6 +121,7 @@ export class ViewManager {
   private activeId: string | null = null
   private sidebarOverlayActive = false
   private readonly unread = new Map<string, number>()
+  private readonly domUnreadUpdatedAt = new Map<string, number>()
   private readonly unsupported = new Set<string>()
   private readonly navStates = new Map<string, AccountNavigationState>()
   private readonly bounds = { x: SIDEBAR_WIDTH, y: 0, width: 0, height: 0 }
@@ -171,6 +179,20 @@ export class ViewManager {
     if (!account) return false
     const perms = account.permissions ?? DEFAULT_ACCOUNT_PERMISSIONS
     return !account.muted && !this.accounts.preferences().doNotDisturb && perms.notifications === 'allow'
+  }
+
+  setAccountUnread(accountId: string, count: number): void {
+    const account = this.accounts.get(accountId)
+    if (!account) return
+    const normalized = Math.max(0, Math.min(9999, Math.floor(count)))
+    this.domUnreadUpdatedAt.set(accountId, Date.now())
+    const prev = this.unread.get(accountId) ?? 0
+    if (prev === normalized) return
+    this.unread.set(accountId, normalized)
+    if (account.appId === 'instagram' || /instagram\.com/i.test(account.url)) {
+      console.log(`[INSTAGRAM-UNREAD] Updated sidebar unread count for account ${accountId}: ${prev} -> ${normalized}`)
+    }
+    this.onStateChanged()
   }
 
   private syncViewVisibility(): void {
@@ -1080,6 +1102,14 @@ export class ViewManager {
       }
       this.unsupported.delete(accountId)
       const match = title.match(/^\((\d+)\)/)
+      const account = this.accounts.get(accountId)
+      const isInstagram = account?.appId === 'instagram' || (account?.url ? /instagram\.com/i.test(account.url) : false)
+      if (isInstagram) {
+        const lastDomUpdate = this.domUnreadUpdatedAt.get(accountId) ?? 0
+        if (!match && Date.now() - lastDomUpdate < 60000 && (this.unread.get(accountId) ?? 0) > 0) {
+          return
+        }
+      }
       this.unread.set(accountId, match ? Number(match[1]) : 0)
       this.onStateChanged()
     })
@@ -1227,6 +1257,26 @@ export class ViewManager {
           }
           Object.defineProperty(HubNotification, '__hubWrapped', { value: true });
           Object.defineProperty(window, 'Notification', { configurable: true, value: HubNotification });
+
+          if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype) {
+            const origShowNotification = ServiceWorkerRegistration.prototype.showNotification;
+            if (typeof origShowNotification === 'function' && !origShowNotification.__hubWrapped) {
+              const wrappedShowNotification = function(title, options) {
+                try {
+                  window.socialHubNotification?.notify({
+                    title: String(title || ''),
+                    body: options && typeof options.body === 'string' ? options.body : '',
+                    tag: options && typeof options.tag === 'string' ? options.tag : undefined,
+                    icon: options && typeof options.icon === 'string' ? options.icon : undefined,
+                    showNative: true
+                  });
+                } catch (e) {}
+                return origShowNotification.call(this, \`[\${window.__socialHubAccountName}] \${title}\`, options);
+              };
+              Object.defineProperty(wrappedShowNotification, '__hubWrapped', { value: true });
+              ServiceWorkerRegistration.prototype.showNotification = wrappedShowNotification;
+            }
+          }
         })();`
       )
     } catch (error) {

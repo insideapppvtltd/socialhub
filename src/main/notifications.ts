@@ -100,6 +100,9 @@ export class HubNotifications {
       })
 
       console.log(`[CALL][CREATE] Showing native notification for account ${account.id} (callId: ${call.callId})`)
+      if (call.callId.startsWith('ig-call-')) {
+        console.log(`[INSTAGRAM-CALL] Native notification displayed for account ${account.id} (callId: ${call.callId})`)
+      }
       notification.show()
     } else {
       console.warn('[CALL][NOTIF] Electron Notification.isSupported() returned false!')
@@ -110,6 +113,9 @@ export class HubNotifications {
       notification,
       timeoutId
     })
+    if (call.callId.startsWith('ig-call-')) {
+      console.log(`[INSTAGRAM-CALL] Activating sidebar call indicator for account ${account.id} (callId: ${call.callId})`)
+    }
     this.broadcastActiveCalls()
   }
 
@@ -127,6 +133,9 @@ export class HubNotifications {
       }
     }
     this.activeCalls.delete(accountId)
+    if (current.callId.startsWith('ig-call-')) {
+      console.log(`[INSTAGRAM-CALL] Clearing sidebar call indicator for account ${accountId} (callId: ${current.callId})`)
+    }
     this.broadcastActiveCalls()
   }
 
@@ -175,6 +184,44 @@ export class HubNotifications {
       if (update.path) shell.showItemInFolder(update.path)
       this.activate(update.accountId)
     })
+    notification.show()
+  }
+
+  notifyChat(
+    account: { id: string; name: string },
+    chat: { title: string; body?: string; platformName?: string }
+  ): void {
+    const isInstagram = chat.platformName === 'Instagram'
+    if (!this.monitoringEnabled || !Notification.isSupported()) {
+      if (isInstagram) {
+        console.log(`[INSTAGRAM-DM] Native notification skipped for account ${account.id} (monitoringEnabled: ${this.monitoringEnabled})`)
+      }
+      return
+    }
+    const cleanTitle = chat.title.trim()
+    if (!cleanTitle) return
+    const platform = chat.platformName?.trim()
+    const hasPlatformInLabel =
+      !platform ||
+      platform === 'Web' ||
+      platform === 'Web App' ||
+      account.name.toLowerCase().includes(platform.toLowerCase()) ||
+      cleanTitle.toLowerCase().includes(platform.toLowerCase())
+    const header = hasPlatformInLabel ? account.name : `${account.name} (${platform})`
+    const iconPath = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources', 'icon.png')
+
+    const notification = new Notification({
+      title: `${header} – ${cleanTitle}`,
+      body: chat.body?.trim() || 'New message',
+      icon: iconPath,
+      silent: false
+    })
+    notification.on('click', () => {
+      this.activate(account.id)
+    })
+    if (isInstagram) {
+      console.log(`[INSTAGRAM-DM] Native notification displayed for account ${account.id}`)
+    }
     notification.show()
   }
 

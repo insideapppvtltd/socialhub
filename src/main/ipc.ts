@@ -645,6 +645,7 @@ export function registerIpc(
     const workspace = accounts.getWorkspace(account.workspaceId)
     const workspaceName = workspace?.name ?? 'Workspace'
     const platformName = resolvePlatformName(account.appId, account.url)
+    const isInstagram = platformName === 'Instagram' || /instagram\.com/i.test(account.url)
 
     const recent = accounts.getNotifications()
     const isDuplicate = recent.slice(0, 10).some(
@@ -655,7 +656,16 @@ export function registerIpc(
         n.body === body &&
         Math.abs(Date.now() - n.timestamp) < 2000
     )
-    if (isDuplicate) return
+    if (isDuplicate) {
+      if (isInstagram) {
+        console.log(`[INSTAGRAM-DM] Main-process rejected duplicate chat notification for account ${accountId}`)
+      }
+      return
+    }
+
+    if (isInstagram) {
+      console.log(`[INSTAGRAM-DM] Main-process accepted chat notification for account ${accountId}`)
+    }
 
     accounts.addNotification({
       workspaceId: account.workspaceId,
@@ -671,6 +681,30 @@ export function registerIpc(
     })
 
     broadcastNotifications()
+
+    if (candidate.showNative === true) {
+      if (views.areNotificationsEnabled(accountId)) {
+        notifications.notifyChat(account, { title, body, platformName })
+      } else if (isInstagram) {
+        console.log(`[INSTAGRAM-DM] Native notification suppressed for account ${accountId} (DND, mute, or blocked permission)`)
+      }
+    }
+  })
+  ipcMain.on('hub:account-unread-count', (event, payload: unknown) => {
+    if (!accounts.getCurrentUser()) return
+    const senderFrame = event.senderFrame
+    if (!senderFrame || senderFrame !== event.sender.mainFrame) {
+      return
+    }
+    const accountId = views.accountForWebContents(event.sender)
+    const frameUrl = senderFrame.url ?? ''
+    if (!accountId || !views.isAccountOrigin(accountId, frameUrl)) {
+      return
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+    const count = (payload as Record<string, unknown>).count
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return
+    views.setAccountUnread(accountId, Math.floor(count))
   })
   ipcMain.on('hub:incoming-call-start', (event, payload: unknown) => {
     if (!accounts.getCurrentUser()) return
@@ -706,6 +740,10 @@ export function registerIpc(
     }
 
     const platformName = resolvePlatformName(account.appId, account.url)
+    const isInstagram = platformName === 'Instagram' || /instagram\.com/i.test(account.url)
+    if (isInstagram) {
+      console.log(`[INSTAGRAM-CALL] Main-process accepted hub:incoming-call-start for account ${accountId} (callId: ${candidate.callId.trim()}, type: ${callType})`)
+    }
     const isWhatsApp = account.appId === 'whatsapp' || /whatsapp/i.test(platformName) || /whatsapp\.com/i.test(account.url)
     const fallbackTitle = isWhatsApp ? 'Incoming WhatsApp Call' : (platformName && platformName !== 'Web' && platformName !== 'Web App' ? `Incoming ${platformName} Call` : 'Incoming Call')
     const callTitle = callerName || fallbackTitle
