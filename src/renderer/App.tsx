@@ -42,8 +42,9 @@ import {
   X
 } from 'lucide-react'
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth'
-import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubNotificationItem, HubState, PermissionState, Preferences, ThemeMode, Workspace } from '../main/types'
+import type { Account, AccountNavigationState, AccountPermissions, HubDownloadItem, HubNotificationItem, HubState, PermissionState, Preferences, ThemeMode, Workspace } from '../main/types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from '../main/types'
+import { DownloadsCenter } from './DownloadsCenter'
 import { APP_CATALOG, CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
 import { getFirebaseAuth, logoutUser, getFirebaseFirestore } from './firebase'
 import { syncUserDocument, resetUserSyncCache } from './firebase-users'
@@ -126,6 +127,8 @@ export default function App() {
   const [state, setState] = useState(initialState)
   const [notifications, setNotifications] = useState<HubNotificationItem[]>([])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [downloads, setDownloads] = useState<HubDownloadItem[]>([])
+  const [downloadsOpen, setDownloadsOpen] = useState(false)
   const [passwordsOpen, setPasswordsOpen] = useState(false)
   const [activeCallCount, setActiveCallCount] = useState(0)
   const [menu, setMenu] = useState<AccountMenu>(null)
@@ -138,7 +141,6 @@ export default function App() {
   const [navStatesByAccount, setNavStatesByAccount] = useState<Record<string, AccountNavigationState>>({})
   const [copiedLinkAccountId, setCopiedLinkAccountId] = useState<string | null>(null)
   const [toast, setToast] = useState('')
-  const [download, setDownload] = useState<DownloadUpdate | null>(null)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
   const [firebaseAuthChecked, setFirebaseAuthChecked] = useState(false)
   const toastTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -314,6 +316,11 @@ export default function App() {
     }).catch((error: unknown) => {
       console.error('Could not load notifications:', error)
     })
+    void window.socialHub.getDownloads?.().then((items) => {
+      if (active) setDownloads(items)
+    }).catch((error: unknown) => {
+      console.error('Could not load downloads:', error)
+    })
     void window.socialHub.getActiveCallStatus?.().then((status) => {
       if (active && status) setActiveCallCount(status.count)
     }).catch(() => { })
@@ -321,10 +328,12 @@ export default function App() {
     const offNotifications = window.socialHub.onNotifications((items) => {
       if (active) setNotifications(items)
     })
+    const offDownloads = window.socialHub.onDownloads?.((items) => {
+      if (active) setDownloads(items)
+    })
     const offCallStatus = window.socialHub.onActiveCallStatus?.((status) => {
       if (active && status) setActiveCallCount(status.count)
     })
-    const offDownload = window.socialHub.onDownload(setDownload)
     const offShortcut = window.socialHub.onAddAccountShortcut(() => void addAccount())
     const offNavState = window.socialHub.onNavState?.((navState) => {
       if (active && navState?.accountId) {
@@ -338,15 +347,16 @@ export default function App() {
       if (!target.closest('.context-menu, .account-row')) setMenu(null)
       if (!target.closest('.workspace-dropdown-container')) setWorkspaceMenuOpen(false)
       if (!target.closest('.account-sort-container')) setSortMenuOpen(false)
-      if (!target.closest('.notifications-panel, .notifications-nav-btn')) setNotificationsOpen(false)
+      if (!target.closest('.notifications-panel:not(.downloads-panel), .notifications-nav-btn')) setNotificationsOpen(false)
+      if (!target.closest('.downloads-panel, .downloads-nav-btn')) setDownloadsOpen(false)
     }
     document.addEventListener('pointerdown', closeMenusOutside)
     return () => {
       active = false
       offState()
       offNotifications()
+      offDownloads?.()
       offCallStatus?.()
-      offDownload()
       offShortcut()
       offNavState?.()
       document.removeEventListener('pointerdown', closeMenusOutside)
@@ -584,10 +594,10 @@ export default function App() {
 
   useEffect(() => {
     window.socialHub.setSidebarOverlay(
-      Boolean(!firebaseUser || state.workspaces.length === 0 || dialog || menu || workspaceMenuOpen || notificationsOpen || passwordsOpen)
+      Boolean(!firebaseUser || state.workspaces.length === 0 || dialog || menu || workspaceMenuOpen || notificationsOpen || downloadsOpen || passwordsOpen)
     )
     return () => window.socialHub.setSidebarOverlay(false)
-  }, [firebaseUser, state.workspaces.length, dialog, menu, workspaceMenuOpen, notificationsOpen, passwordsOpen])
+  }, [firebaseUser, state.workspaces.length, dialog, menu, workspaceMenuOpen, notificationsOpen, downloadsOpen, passwordsOpen])
 
   const hasWorkspaces = state.workspaces.length > 0
   const activeWorkspace = hasWorkspaces
@@ -695,6 +705,40 @@ export default function App() {
       await window.socialHub.clearNotifications()
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not clear notifications.')
+    }
+  }
+
+  const handleOpenDownload = async (id: string) => {
+    try {
+      const res = await window.socialHub.openDownload(id)
+      if (!res.ok) showToast(res.error || 'Could not open downloaded file.')
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not open downloaded file.')
+    }
+  }
+
+  const handleShowDownloadInFolder = async (id: string) => {
+    try {
+      const res = await window.socialHub.showDownloadInFolder(id)
+      if (!res.ok) showToast(res.error || 'Could not locate downloaded file.')
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not locate downloaded file.')
+    }
+  }
+
+  const handleRemoveDownload = async (id: string) => {
+    try {
+      await window.socialHub.removeDownload(id)
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not remove download entry.')
+    }
+  }
+
+  const handleClearDownloads = async () => {
+    try {
+      await window.socialHub.clearDownloads()
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not clear download history.')
     }
   }
 
@@ -1050,20 +1094,6 @@ export default function App() {
           </div>
         </section>
 
-        {download && (
-          <div className="download-status" role="status">
-            <Download size={15} />
-            <div className="download-copy">
-              <span>{download.state === 'progressing' ? 'Downloading' : download.state === 'completed' ? 'Downloaded' : 'Download ended'}</span>
-              <strong>{download.filename}</strong>
-              {download.state === 'progressing' && download.totalBytes > 0 && (
-                <div className="progress-track"><span style={{ width: `${Math.min(100, download.receivedBytes / download.totalBytes * 100)}%` }} /></div>
-              )}
-            </div>
-            <button className="tiny-close" aria-label="Dismiss download" onClick={() => setDownload(null)}>×</button>
-          </div>
-        )}
-
         <footer className="sidebar-footer">
           <button
             className={`dnd-toggle ${state.preferences.doNotDisturb ? 'enabled' : ''}`}
@@ -1077,6 +1107,7 @@ export default function App() {
             className={`sidebar-nav-item notifications-nav-btn ${notificationsOpen ? 'active' : ''}`}
             onClick={() => {
               setPasswordsOpen(false)
+              setDownloadsOpen(false)
               setNotificationsOpen((open) => !open)
             }}
             aria-haspopup="dialog"
@@ -1102,9 +1133,30 @@ export default function App() {
             )}
           </button>
           <button
+            className={`sidebar-nav-item notifications-nav-btn downloads-nav-btn ${downloadsOpen ? 'active' : ''}`}
+            onClick={() => {
+              setPasswordsOpen(false)
+              setNotificationsOpen(false)
+              setDownloadsOpen((open) => !open)
+            }}
+            aria-haspopup="dialog"
+            aria-expanded={downloadsOpen}
+          >
+            <span className="nav-item-left">
+              <Download size={15} />
+              <span>Downloads</span>
+            </span>
+            {downloads.length > 0 && (
+              <span className="nav-item-badge downloads-count-badge">
+                {downloads.length > 99 ? '99+' : downloads.length}
+              </span>
+            )}
+          </button>
+          <button
             className={`sidebar-nav-item passwords-nav-btn ${passwordsOpen ? 'active' : ''}`}
             onClick={() => {
               setNotificationsOpen(false)
+              setDownloadsOpen(false)
               setPasswordsOpen((open) => !open)
             }}
             aria-haspopup="dialog"
@@ -1250,7 +1302,7 @@ export default function App() {
         </footer>
       </aside>
 
-      {hasWorkspaces && activeAccount && activeNavState?.hasTemporaryView && !notificationsOpen && !passwordsOpen && (
+      {hasWorkspaces && activeAccount && activeNavState?.hasTemporaryView && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
         <div className="browser-nav-bar" role="toolbar" aria-label="Account navigation controls">
           <div className="browser-nav-actions">
             <button
@@ -1425,7 +1477,7 @@ export default function App() {
         </div>
       )}
 
-      {isAndroid && hasWorkspaces && !notificationsOpen && !passwordsOpen && (
+      {isAndroid && hasWorkspaces && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
         <section className="android-account-placeholder" aria-label="Android Account Browser Placeholder">
           <div className="android-placeholder-card">
             <div className="android-placeholder-badge">Android Phase 1 Foundation</div>
@@ -1448,7 +1500,7 @@ export default function App() {
         </section>
       )}
 
-      {!hasWorkspaces && !notificationsOpen && !passwordsOpen && (
+      {!hasWorkspaces && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
         <div className="workspace-hero-empty" role="region" aria-label="No workspaces created">
           <div className="workspace-hero-card">
             <div className="workspace-hero-icon">
@@ -1470,6 +1522,17 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {downloadsOpen && (
+        <DownloadsCenter
+          downloads={downloads}
+          onOpen={(id) => void handleOpenDownload(id)}
+          onShowInFolder={(id) => void handleShowDownloadInFolder(id)}
+          onRemove={(id) => void handleRemoveDownload(id)}
+          onClearAll={() => void handleClearDownloads()}
+          onClose={() => setDownloadsOpen(false)}
+        />
       )}
 
       {passwordsOpen && (

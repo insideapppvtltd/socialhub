@@ -14,11 +14,12 @@ import {
   type WebContents
 } from 'electron'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { AccountManager } from './account-manager'
 import { HubNotifications } from './notifications'
 import { SIDEBAR_WIDTH, NAV_BAR_HEIGHT } from '../shared/layout'
 import { APP_CATALOG, resolvePlatformName, resolveCatalogAppId } from '../shared/apps'
-import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate } from './types'
+import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubDownloadItem } from './types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
 
 const DEFAULT_APP = APP_CATALOG[0]
@@ -132,7 +133,8 @@ export class ViewManager {
     private readonly notifications: HubNotifications,
     private readonly onStateChanged: () => void,
     private readonly onDownload: (update: DownloadUpdate) => void,
-    private readonly onNotificationsChanged?: () => void
+    private readonly onNotificationsChanged?: () => void,
+    private readonly onDownloadsChanged?: () => void
   ) {}
 
   async initialize(): Promise<void> {
@@ -1291,16 +1293,50 @@ export class ViewManager {
     const filename = path.basename(item.getFilename())
     const destination = path.join(app.getPath('downloads'), filename)
     item.setSavePath(destination)
+
+    const downloadId = randomUUID()
+    const startedAt = Date.now()
+    const platformName = account ? resolvePlatformName(account.appId, account.url) : undefined
+    const mimeType = typeof item.getMimeType === 'function' ? item.getMimeType() || undefined : undefined
+    let lastProgressPersistAt = 0
+
+    const persistRecord = (
+      state: HubDownloadItem['state'],
+      completedAt?: number,
+      savedPath?: string
+    ): void => {
+      this.accounts.upsertDownload({
+        id: downloadId,
+        accountId,
+        accountName: account?.name,
+        platformName,
+        filename,
+        receivedBytes: item.getReceivedBytes(),
+        totalBytes: item.getTotalBytes(),
+        state,
+        path: savedPath,
+        mimeType,
+        startedAt,
+        completedAt
+      })
+      this.onDownloadsChanged?.()
+    }
+
+    persistRecord('progressing', undefined, destination)
+
     const publish = (state: DownloadUpdate['state']) => {
+      const savedPath = state === 'completed' ? destination : undefined
       const update: DownloadUpdate = {
         accountId,
         filename,
         receivedBytes: item.getReceivedBytes(),
         totalBytes: item.getTotalBytes(),
         state,
-        path: state === 'completed' ? destination : undefined
+        path: savedPath
       }
       this.onDownload(update)
+      persistRecord(state, Date.now(), savedPath)
+
       if (state === 'completed' || state === 'interrupted') {
         this.notifications.notifyDownload(update)
         if (account) {
@@ -1311,7 +1347,7 @@ export class ViewManager {
             accountId: account.id,
             accountName: account.name,
             accountAppId: account.appId,
-            platformName: resolvePlatformName(account.appId, account.url),
+            platformName: platformName ?? resolvePlatformName(account.appId, account.url),
             type: 'download',
             title: state === 'completed' ? 'Download complete' : 'Download failed',
             body: filename
@@ -1329,6 +1365,11 @@ export class ViewManager {
         totalBytes: item.getTotalBytes(),
         state: 'progressing'
       })
+      const now = Date.now()
+      if (now - lastProgressPersistAt >= 400) {
+        lastProgressPersistAt = now
+        persistRecord('progressing', undefined, destination)
+      }
     })
     item.once('done', (_event, state) => {
       if (state === 'completed') {

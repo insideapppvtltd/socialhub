@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubNotificationItem, HubState, NewAccount, Preferences, Workspace } from '../main/types'
+import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubDownloadItem, HubNotificationItem, HubState, NewAccount, Preferences, Workspace } from '../main/types'
 import type { CredentialSummary } from '../main/password-manager'
 import type { UserPasswordCryptoMetadata, CloudEncryptedCredentialRecord, FirestorePasswordRecord } from '../main/cloud-crypto'
 
@@ -45,6 +45,12 @@ export interface SocialHubAPI {
   removeNotification(id: string): Promise<void>
   clearNotifications(): Promise<void>
   onNotifications(callback: (notifications: HubNotificationItem[]) => void): () => void
+  getDownloads(): Promise<HubDownloadItem[]>
+  openDownload(id: string): Promise<{ ok: boolean; error?: string }>
+  showDownloadInFolder(id: string): Promise<{ ok: boolean; error?: string }>
+  removeDownload(id: string): Promise<void>
+  clearDownloads(): Promise<void>
+  onDownloads(callback: (downloads: HubDownloadItem[]) => void): () => void
   getActiveCallStatus(): Promise<{ hasActiveCall: boolean; count: number }>
   onActiveCallStatus(callback: (status: { hasActiveCall: boolean; count: number }) => void): () => void
   listCredentials(): Promise<CredentialSummary[]>
@@ -112,6 +118,12 @@ const api: SocialHubAPI = {
   removeNotification: (id) => ipcRenderer.invoke('hub:remove-notification', id),
   clearNotifications: () => ipcRenderer.invoke('hub:clear-notifications'),
   onNotifications: (callback) => subscribe('hub:notifications', callback),
+  getDownloads: () => ipcRenderer.invoke('hub:get-downloads'),
+  openDownload: (id) => ipcRenderer.invoke('hub:open-download', id),
+  showDownloadInFolder: (id) => ipcRenderer.invoke('hub:show-download-in-folder', id),
+  removeDownload: (id) => ipcRenderer.invoke('hub:remove-download', id),
+  clearDownloads: () => ipcRenderer.invoke('hub:clear-downloads'),
+  onDownloads: (callback) => subscribe('hub:downloads', callback),
   getActiveCallStatus: () => ipcRenderer.invoke('hub:get-active-call-status'),
   onActiveCallStatus: (callback) => subscribe('hub:active-call-status', callback),
   listCredentials: () => ipcRenderer.invoke('hub:passwords-list'),

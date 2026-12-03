@@ -1,7 +1,7 @@
 import Store from 'electron-store'
 import { randomUUID } from 'node:crypto'
 import { APP_CATALOG, CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
-import type { Account, AccountPermissions, HubNotificationItem, Preferences, WindowBounds, Workspace } from './types'
+import type { Account, AccountPermissions, HubDownloadItem, HubNotificationItem, Preferences, WindowBounds, Workspace } from './types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
 
 export type StoredAccount = Omit<Account, 'unread'>
@@ -35,6 +35,21 @@ export function sanitizePermissions(raw?: Partial<AccountPermissions> | null): A
 
 export const MAX_NOTIFICATIONS = 100
 export const MAX_NOTIFICATION_AGE_MS = 14 * 24 * 60 * 60 * 1000 // 14 days
+export const MAX_DOWNLOADS = 200
+
+export function pruneDownloads(items: HubDownloadItem[]): HubDownloadItem[] {
+  const valid = items.filter(
+    (d) =>
+      d &&
+      typeof d === 'object' &&
+      typeof d.id === 'string' &&
+      typeof d.filename === 'string' &&
+      typeof d.startedAt === 'number'
+  )
+  return valid
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, MAX_DOWNLOADS)
+}
 
 export function pruneNotifications(items: HubNotificationItem[]): HubNotificationItem[] {
   const cutoff = Date.now() - MAX_NOTIFICATION_AGE_MS
@@ -82,6 +97,7 @@ interface StoreData {
   windowBounds: WindowBounds
   globalDefaultPermissions: AccountPermissions
   notifications: HubNotificationItem[]
+  downloads: HubDownloadItem[]
   workspaceOwners?: Record<string, string>
   activeUserWorkspaceMap?: Record<string, string>
 }
@@ -105,6 +121,7 @@ const store = new Store<StoreData>({
     windowBounds: { width: 1180, height: 780 },
     globalDefaultPermissions: DEFAULT_ACCOUNT_PERMISSIONS,
     notifications: [],
+    downloads: [],
     workspaceOwners: {},
     activeUserWorkspaceMap: {}
   }
@@ -115,6 +132,22 @@ export class AccountManager {
 
   constructor() {
     this.migrate()
+    this.reconcileInterruptedDownloads()
+  }
+
+  private reconcileInterruptedDownloads(): void {
+    const current = this.getDownloads()
+    let changed = false
+    const updated = current.map((d) => {
+      if (d.state === 'progressing') {
+        changed = true
+        return { ...d, state: 'interrupted' as const }
+      }
+      return d
+    })
+    if (changed) {
+      store.set('downloads', updated)
+    }
   }
 
   setCurrentUser(uid: string | null): void {
@@ -806,6 +839,42 @@ export class AccountManager {
     const current = this.getNotifications()
     const updated = current.filter((n) => n.workspaceId !== workspaceId)
     store.set('notifications', updated)
+  }
+
+  // --- Downloads Center ---
+
+  getDownloads(): HubDownloadItem[] {
+    const raw = store.get('downloads')
+    if (!Array.isArray(raw)) return []
+    return pruneDownloads(raw)
+  }
+
+  upsertDownload(item: HubDownloadItem): HubDownloadItem[] {
+    const sanitized: HubDownloadItem = {
+      ...item,
+      filename: item.filename.trim().slice(0, 260) || 'download',
+      receivedBytes: Math.max(0, Number(item.receivedBytes) || 0),
+      totalBytes: Math.max(0, Number(item.totalBytes) || 0)
+    }
+    const current = this.getDownloads().filter((d) => d.id !== sanitized.id)
+    const updated = pruneDownloads([sanitized, ...current])
+    store.set('downloads', updated)
+    return updated
+  }
+
+  removeDownload(id: string): HubDownloadItem[] {
+    const current = this.getDownloads()
+    const updated = current.filter((d) => d.id !== id || d.state === 'progressing')
+    store.set('downloads', updated)
+    return updated
+  }
+
+  clearDownloads(): HubDownloadItem[] {
+    // Preserve active in-progress downloads; never delete actual files from disk
+    const current = this.getDownloads()
+    const updated = current.filter((d) => d.state === 'progressing')
+    store.set('downloads', updated)
+    return updated
   }
 
   setActive(id: string): void {

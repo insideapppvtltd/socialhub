@@ -570,6 +570,25 @@ export function createAndroidHubBridge(): SocialHubAPI {
       return () => {}
     },
 
+    async getDownloads() {
+      return []
+    },
+
+    async openDownload() {
+      return { ok: false, error: 'Downloads Center is not supported on this platform.' }
+    },
+
+    async showDownloadInFolder() {
+      return { ok: false, error: 'Show in folder is not supported on this platform.' }
+    },
+
+    async removeDownload() {},
+    async clearDownloads() {},
+
+    onDownloads() {
+      return () => {}
+    },
+
     async getActiveCallStatus() {
       return { hasActiveCall: false, count: 0 }
     },

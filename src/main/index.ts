@@ -62,6 +62,10 @@ if (!gotLock) {
     if (window && !window.isDestroyed()) window.webContents.send('hub:notifications', accountManager.getNotifications())
   }
 
+  const publishDownloads = (): void => {
+    if (window && !window.isDestroyed()) window.webContents.send('hub:downloads', accountManager.getDownloads())
+  }
+
   function createWindow(): BrowserWindow {
     const saved = accountManager.bounds()
     const created = new BrowserWindow({
@@ -154,7 +158,15 @@ if (!gotLock) {
       }
     )
     const mainWindow = window
-    viewManager = new ViewManager(mainWindow, accountManager, notifications, publishState, publishDownload, publishNotifications)
+    viewManager = new ViewManager(
+      mainWindow,
+      accountManager,
+      notifications,
+      publishState,
+      publishDownload,
+      publishNotifications,
+      publishDownloads
+    )
     await viewManager.initialize()
     const [contentWidth, contentHeight] = mainWindow.getContentSize()
     viewManager.resizeToContent(contentWidth, contentHeight)

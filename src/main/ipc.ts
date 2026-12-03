@@ -1,4 +1,5 @@
-import { clipboard, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { clipboard, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import fs from 'node:fs'
 import type { AccountManager } from './account-manager'
 import type { HubNotifications } from './notifications'
 import type { ViewManager } from './view-manager'
@@ -86,6 +87,11 @@ export function registerIpc(
   const broadcastNotifications = (): void => {
     if (!window.isDestroyed()) {
       window.webContents.send('hub:notifications', accounts.getNotifications())
+    }
+  }
+  const broadcastDownloads = (): void => {
+    if (!window.isDestroyed()) {
+      window.webContents.send('hub:downloads', accounts.getDownloads())
     }
   }
   const broadcastPasswordsUpdated = (payload?: { workspaceId?: string; accountId?: string }): void => {
@@ -593,6 +599,50 @@ export function registerIpc(
     guard(event)
     accounts.clearNotifications()
     broadcastNotifications()
+  })
+  ipcMain.handle('hub:get-downloads', (event) => {
+    guard(event)
+    return accounts.getDownloads()
+  })
+  ipcMain.handle('hub:open-download', async (event, id: unknown) => {
+    guard(event)
+    if (typeof id !== 'string' || !id.trim() || id.length > 100) {
+      throw new Error('Invalid download id.')
+    }
+    const item = accounts.getDownloads().find((d) => d.id === id)
+    if (!item || !item.path || !fs.existsSync(item.path)) {
+      return { ok: false, error: 'File not found. It may have been moved or deleted.' }
+    }
+    const err = await shell.openPath(item.path)
+    if (err) {
+      return { ok: false, error: err }
+    }
+    return { ok: true }
+  })
+  ipcMain.handle('hub:show-download-in-folder', (event, id: unknown) => {
+    guard(event)
+    if (typeof id !== 'string' || !id.trim() || id.length > 100) {
+      throw new Error('Invalid download id.')
+    }
+    const item = accounts.getDownloads().find((d) => d.id === id)
+    if (!item || !item.path || !fs.existsSync(item.path)) {
+      return { ok: false, error: 'File not found. It may have been moved or deleted.' }
+    }
+    shell.showItemInFolder(item.path)
+    return { ok: true }
+  })
+  ipcMain.handle('hub:remove-download', (event, id: unknown) => {
+    guard(event)
+    if (typeof id !== 'string' || !id.trim() || id.length > 100) {
+      throw new Error('Invalid download id.')
+    }
+    accounts.removeDownload(id)
+    broadcastDownloads()
+  })
+  ipcMain.handle('hub:clear-downloads', (event) => {
+    guard(event)
+    accounts.clearDownloads()
+    broadcastDownloads()
   })
   ipcMain.on('hub:set-sidebar-overlay', (event, active: unknown) => {
     if (event.sender !== window.webContents) {

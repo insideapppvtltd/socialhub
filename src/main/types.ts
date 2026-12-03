@@ -84,6 +84,21 @@ export interface DownloadUpdate {
   path?: string
 }
 
+export interface HubDownloadItem {
+  id: string
+  accountId: string
+  accountName?: string
+  platformName?: string
+  filename: string
+  receivedBytes: number
+  totalBytes: number
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted' | 'failed'
+  path?: string
+  mimeType?: string
+  startedAt: number
+  completedAt?: number
+}
+
 export type CallType = 'voice' | 'video'
 
 export interface IncomingCallEvent {
