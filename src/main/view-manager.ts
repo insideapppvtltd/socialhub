@@ -23,13 +23,8 @@ import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdat
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
 
 const DEFAULT_APP = APP_CATALOG[0]
-const userAgentPlatform =
-  process.platform === 'darwin'
-    ? 'Macintosh; Intel Mac OS X 10_15_7'
-    : process.platform === 'win32'
-      ? 'Windows NT 10.0; Win64; x64'
-      : 'X11; Linux x86_64'
-const CHROME_USER_AGENT = `Mozilla/5.0 (${userAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`
+const FIREFOX_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0'
+const CLIENT_HINT_HEADERS = new Set(['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'])
 const ALLOWED_PERMISSIONS = new Set([
   'notifications',
   'media',
@@ -119,6 +114,7 @@ export class ViewManager {
   private readonly views = new Map<string, WebContentsView>()
   private readonly tempViews = new Map<string, WebContentsView>()
   private readonly sessions = new Map<string, Session>()
+  private readonly headerFilteredSessions = new WeakSet<Session>()
   private activeId: string | null = null
   private sidebarOverlayActive = false
   private readonly unread = new Map<string, number>()
@@ -701,11 +697,13 @@ export class ViewManager {
     const partition = `persist:account-${account.id}`
     const existingSession = this.sessions.get(account.id)
     const accountSession = existingSession ?? session.fromPartition(partition)
+    accountSession.setUserAgent(FIREFOX_USER_AGENT)
     if (!existingSession) {
-      accountSession.setUserAgent(CHROME_USER_AGENT)
       accountSession.setSpellCheckerEnabled(true)
       this.configureSession(account.id, accountSession)
       this.sessions.set(account.id, accountSession)
+    } else {
+      this.ensureFirefoxIdentityHeaders(accountSession)
     }
 
     const tempView = new WebContentsView({
@@ -724,6 +722,7 @@ export class ViewManager {
     this.window.contentView.addChildView(tempView)
     this.tempViews.set(accountId, tempView)
     this.configureTempWebContents(accountId, tempView.webContents)
+    tempView.webContents.setUserAgent(FIREFOX_USER_AGENT)
     this.syncViewVisibility()
     void tempView.webContents.loadURL(url)
     this.updateNavigationState(accountId)
@@ -806,13 +805,32 @@ export class ViewManager {
     this.resize(SIDEBAR_WIDTH, 0, width - SIDEBAR_WIDTH, height)
   }
 
+  private ensureFirefoxIdentityHeaders(accountSession: Session): void {
+    if (this.headerFilteredSessions.has(accountSession)) return
+    this.headerFilteredSessions.add(accountSession)
+    accountSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const nextHeaders: Record<string, string> = {}
+      for (const [key, value] of Object.entries(details.requestHeaders)) {
+        const lower = key.toLowerCase()
+        if (lower === 'user-agent' || CLIENT_HINT_HEADERS.has(lower)) continue
+        nextHeaders[key] = value
+      }
+      nextHeaders['User-Agent'] = FIREFOX_USER_AGENT
+      callback({ requestHeaders: nextHeaders })
+    })
+  }
+
   private createView(account: Omit<Account, 'unread'>): void {
     const partition = `persist:account-${account.id}`
     const existingSession = this.sessions.get(account.id)
     const accountSession = existingSession ?? session.fromPartition(partition)
-    accountSession.setUserAgent(CHROME_USER_AGENT)
+    accountSession.setUserAgent(FIREFOX_USER_AGENT)
     accountSession.setSpellCheckerEnabled(true)
-    if (!existingSession) this.configureSession(account.id, accountSession)
+    if (!existingSession) {
+      this.configureSession(account.id, accountSession)
+    } else {
+      this.ensureFirefoxIdentityHeaders(accountSession)
+    }
     const isWhatsApp = account.appId === 'whatsapp' || account.url.includes('whatsapp.com')
     const view = new WebContentsView({
       webPreferences: {
@@ -833,10 +851,12 @@ export class ViewManager {
     this.sessions.set(account.id, accountSession)
     this.unread.set(account.id, 0)
     this.configureWebContents(account.id, view.webContents)
+    view.webContents.setUserAgent(FIREFOX_USER_AGENT)
     void view.webContents.loadURL(account.url)
   }
 
   private configureSession(accountId: string, accountSession: Session): void {
+    this.ensureFirefoxIdentityHeaders(accountSession)
     const getPerms = (): AccountPermissions =>
       this.accounts.get(accountId)?.permissions ?? DEFAULT_ACCOUNT_PERMISSIONS
 
