@@ -1,18 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bell,
   BellOff,
-  Check,
   CheckCheck,
-  ChevronDown,
   Download,
+  FileText,
+  Globe,
   KeyRound,
   LogOut,
   MessageSquare,
   Monitor,
   Moon,
   PhoneCall,
-  Settings2,
+  Shield,
+  Star,
   Sun,
   Trash2,
   User as UserIcon,
@@ -22,7 +23,7 @@ import {
 } from 'lucide-react'
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth'
 import { DEFAULT_ACCOUNT_PERMISSIONS, type HubDownloadItem, type HubNotificationItem, type HubState, type Preferences } from '../main/types'
-import { getFirebaseAuth } from './firebase'
+import { fetchAppRemoteConfig, getFirebaseAuth, getRemoteConfigDefaults, type RemoteConfigValues } from './firebase'
 import { DownloadsCenter } from './DownloadsCenter'
 import { PasswordManager } from './PasswordManager'
 import { PermissionsPanel } from './PermissionsPanel'
@@ -59,8 +60,9 @@ export default function OverlayApp() {
   const [notifications, setNotifications] = useState<HubNotificationItem[]>([])
   const [downloads, setDownloads] = useState<HubDownloadItem[]>([])
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
-  const [trayMenuOpen, setTrayMenuOpen] = useState(false)
+  const [remoteConfig, setRemoteConfig] = useState<RemoteConfigValues>(() => getRemoteConfigDefaults())
   const [toast, setToast] = useState<string | null>(null)
+  const [overlaySyncTick, setOverlaySyncTick] = useState(0)
   const overlayRootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -104,7 +106,7 @@ export default function OverlayApp() {
       setPanel(payload.panel)
       setBounds(payload.bounds)
       if (payload.profile) setProfile(payload.profile)
-      setTrayMenuOpen(false)
+      setOverlaySyncTick((n) => n + 1)
     })
 
     let unsubAuth: (() => void) | undefined
@@ -114,6 +116,10 @@ export default function OverlayApp() {
     } catch {
       // ignore if firebase unavailable in test
     }
+
+    void fetchAppRemoteConfig().then((values) => {
+      if (active) setRemoteConfig(values)
+    })
 
     return () => {
       active = false
@@ -132,9 +138,9 @@ export default function OverlayApp() {
     const syncHeight = () => {
       const card = root.firstElementChild as HTMLElement | null
       if (!card) return
-      const contentHeight = Math.ceil(card.getBoundingClientRect().height) + 8
-      const desiredHeight = panel === 'profile' && trayMenuOpen ? Math.max(contentHeight, 310) : contentHeight
-      void window.socialHub.resizeFloatingOverlay?.({ height: desiredHeight })
+      const measuredHeight = Math.max(card.getBoundingClientRect().height, card.scrollHeight)
+      const contentHeight = Math.ceil(measuredHeight) + 8
+      void window.socialHub.resizeFloatingOverlay?.({ height: contentHeight })
     }
     const rafId = requestAnimationFrame(syncHeight)
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null
@@ -143,15 +149,14 @@ export default function OverlayApp() {
       cancelAnimationFrame(rafId)
       observer?.disconnect()
     }
-  }, [panel, downloads.length, trayMenuOpen])
+  }, [panel, downloads.length, overlaySyncTick])
 
-  const showToast = (message: string) => {
+  const showToast = useCallback((message: string) => {
     setToast(message)
     setTimeout(() => setToast((curr) => (curr === message ? null : curr)), 2400)
-  }
+  }, [])
 
   const closeOverlay = () => {
-    setTrayMenuOpen(false)
     void window.socialHub.closeFloatingOverlay?.()
   }
 
@@ -172,6 +177,11 @@ export default function OverlayApp() {
     firebaseUser?.isAnonymous || profile?.isAnonymous
       ? `UID: ${(firebaseUser?.uid || profile?.uid || '').slice(0, 8)}...`
       : firebaseUser?.email || profile?.email || ''
+
+  const openProfileLink = (url: string) => {
+    closeOverlay()
+    void window.socialHub.openExternalUrl?.(url)
+  }
 
   return (
     <div ref={overlayRootRef} className="overlay-root">
@@ -331,6 +341,7 @@ export default function OverlayApp() {
           className="notifications-panel profile-menu overlay-panel-fill"
           role="menu"
           aria-label="Social HUB Profile and Settings"
+          data-latest-version={remoteConfig.rc_int_latest_version}
         >
           <div className="profile-menu-section">
             <div className="user-profile-row">
@@ -394,49 +405,70 @@ export default function OverlayApp() {
               <span className={`switch ${state.preferences.doNotDisturb ? 'on' : ''}`} />
             </button>
 
-            <div className="footer-row">
-              <span><Settings2 size={15} /> Preferences</span>
-              <div className="tray-setting">
-                <button
-                  type="button"
-                  className="small-select"
-                  aria-haspopup="menu"
-                  aria-expanded={trayMenuOpen}
-                  onClick={() => setTrayMenuOpen((open) => !open)}
-                >
-                  Close to tray <ChevronDown size={13} />
-                </button>
-                {trayMenuOpen && (
-                  <div className="tray-menu" role="menu">
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={state.preferences.minimizeToTray}
-                      onClick={() => {
-                        void setPreference('minimizeToTray', true)
-                        setTrayMenuOpen(false)
-                      }}
-                    >
-                      Minimize to tray
-                      {state.preferences.minimizeToTray && <Check size={13} />}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={!state.preferences.minimizeToTray}
-                      onClick={() => {
-                        void setPreference('minimizeToTray', false)
-                        setTrayMenuOpen(false)
-                      }}
-                    >
-                      Quit when closing
-                      {!state.preferences.minimizeToTray && <Check size={13} />}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <button
+              type="button"
+              className="startup-row"
+              onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}
+            >
+              <span><Volume2 size={15} /> Launch at startup</span>
+              <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
+            </button>
+          </div>
 
+          <div className="profile-menu-section">
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => openProfileLink(remoteConfig.rc_str_link_feedback)}
+            >
+              <span className="profile-link-left">
+                <MessageSquare size={15} />
+                <span>Feedback</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => openProfileLink(remoteConfig.rc_str_link_pp)}
+            >
+              <span className="profile-link-left">
+                <Shield size={15} />
+                <span>Privacy Policy</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => openProfileLink(remoteConfig.rc_str_link_rating)}
+            >
+              <span className="profile-link-left">
+                <Star size={15} />
+                <span>Rate App</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => openProfileLink(remoteConfig.rc_str_link_tnc)}
+            >
+              <span className="profile-link-left">
+                <FileText size={15} />
+                <span>Terms &amp; Conditions</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => openProfileLink(remoteConfig.rc_str_link_web)}
+            >
+              <span className="profile-link-left">
+                <Globe size={15} />
+                <span>Website</span>
+              </span>
+            </button>
+          </div>
+
+          <div className="profile-menu-section">
             <div className="preferences-appearance-row" role="region" aria-label="Appearance settings">
               <span className="appearance-label">Appearance</span>
               <div className="theme-toggle-group" role="radiogroup" aria-label="Theme selection">
@@ -475,15 +507,6 @@ export default function OverlayApp() {
                 </button>
               </div>
             </div>
-
-            <button
-              type="button"
-              className="startup-row"
-              onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}
-            >
-              <span><Volume2 size={15} /> Launch at startup</span>
-              <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
-            </button>
           </div>
         </div>
       )}

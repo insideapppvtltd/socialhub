@@ -27,6 +27,24 @@ interface PasswordManagerProps {
 type CloudSyncState = 'local' | 'syncing' | 'synced' | 'failed'
 type WorkspaceSyncState = 'local' | 'syncing' | 'synced' | 'failed'
 
+const SYNC_OP_TIMEOUT_MS = 15000
+
+function withSyncTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out.`)), SYNC_OP_TIMEOUT_MS)
+    promise.then(
+      (val) => {
+        clearTimeout(timer)
+        resolve(val)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+}
+
 export function PasswordManager({ user, workspaces, anchorStyle, onClose, showToast }: PasswordManagerProps) {
   const [credentials, setCredentials] = useState<CredentialSummary[]>([])
   const [loading, setLoading] = useState(true)
@@ -46,35 +64,57 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
   const [, setWorkspaceSyncErrors] = useState<Record<string, string>>({})
 
   // Synchronization lifecycle guards and stable references
+  const mountedRef = useRef(true)
   const isSyncingRef = useRef(false)
   const syncedWorkspacesRef = useRef<Set<string>>(new Set())
+  const attemptedWorkspacesRef = useRef<Set<string>>(new Set())
 
+  const userRef = useRef<User | null>(user)
+  userRef.current = user
+  const showToastRef = useRef(showToast)
+  showToastRef.current = showToast
   const workspacesRef = useRef<Workspace[]>(workspaces)
   workspacesRef.current = workspaces
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadCredentials = useCallback(async () => {
     try {
       setLoadError(null)
       const list = await window.socialHub.listCredentials()
-      setCredentials(Array.isArray(list) ? list : [])
+      if (mountedRef.current) {
+        setCredentials(Array.isArray(list) ? list : [])
+      }
     } catch (error) {
       console.error('[PASSWORDS] Failed to load credentials:', error)
       const msg = error instanceof Error ? error.message : 'Could not load credentials.'
-      setLoadError(msg)
-      showToast(msg)
-      setCredentials([])
+      if (mountedRef.current) {
+        setLoadError(msg)
+        setCredentials([])
+      }
+      showToastRef.current(msg)
     } finally {
-      setLoading(false)
+      if (mountedRef.current) {
+        setLoading(false)
+      }
     }
-  }, [showToast])
+  }, [])
 
   // Check whether all existing workspaces have been successfully synced
   // Synchronize credentials across authorized workspaces
   const runCloudSync = useCallback(
     async (force = false, targetWorkspaceId?: string) => {
-      if (!user || !user.uid) {
-        setCloudStatus('local')
-        setWorkspaceSyncStatuses({})
+      const currentUser = userRef.current
+      if (!currentUser || !currentUser.uid) {
+        if (mountedRef.current) {
+          setCloudStatus('local')
+          setWorkspaceSyncStatuses({})
+        }
         return
       }
 
@@ -85,8 +125,10 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
 
       isSyncingRef.current = true
       try {
-        setCloudStatus('syncing')
-        setSyncError(null)
+        if (mountedRef.current) {
+          setCloudStatus('syncing')
+          setSyncError(null)
+        }
 
         const currentWorkspaces = workspacesRef.current
         const workspacesToSync = targetWorkspaceId
@@ -94,75 +136,84 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
           : currentWorkspaces
 
         // Mark workspaces in progress
-        setWorkspaceSyncStatuses((prev) => {
-          const next = { ...prev }
-          for (const ws of workspacesToSync) {
-            next[ws.id] = 'syncing'
-          }
-          return next
-        })
+        if (mountedRef.current) {
+          setWorkspaceSyncStatuses((prev) => {
+            const next = { ...prev }
+            for (const ws of workspacesToSync) {
+              next[ws.id] = 'syncing'
+            }
+            return next
+          })
+        }
 
         const db = getFirebaseFirestore()
         let hasAnyError = false
         let lastErrorMessage = ''
 
         for (const ws of workspacesToSync) {
+          attemptedWorkspacesRef.current.add(ws.id)
           try {
             // If already verified synced and not forced, skip redundant sync
             if (!force && syncedWorkspacesRef.current.has(ws.id)) {
-              setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+              if (mountedRef.current) {
+                setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+              }
               continue
             }
 
             console.log(
-              `[PASSWORDS][SYNC][START] Project: social-hub-32839 | UID: ${user.uid} | Workspace: ${ws.id}`
+              `[PASSWORDS][SYNC][START] Project: social-hub-32839 | UID: ${currentUser.uid} | Workspace: ${ws.id}`
             )
             const wsDocRef = doc(db, WORKSPACES_COLLECTION, ws.id)
-            const wsSnap = await getDoc(wsDocRef)
+            const wsSnap = await withSyncTimeout(getDoc(wsDocRef), `Fetch workspace ${ws.id}`)
             let remotePasswords: any[] = []
             if (wsSnap.exists()) {
               const wsData = wsSnap.data() as FirestoreWorkspaceDocument
               remotePasswords = Array.isArray(wsData.ws_passwords) ? wsData.ws_passwords : []
             } else {
-              setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
-              setWorkspaceSyncErrors((prev) => ({
-                ...prev,
-                [ws.id]: 'Workspace document does not exist in Firestore'
-              }))
+              if (mountedRef.current) {
+                setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
+                setWorkspaceSyncErrors((prev) => ({
+                  ...prev,
+                  [ws.id]: 'Workspace document does not exist in Firestore'
+                }))
+              }
               hasAnyError = true
               lastErrorMessage = `Workspace ${ws.id} document not found`
               continue
             }
 
             // Sync with local store in main process (handles plaintext and migration of legacy records)
-            const syncResult = await window.socialHub.syncWorkspaceCredentialsWithCloud(
-              ws.id,
-              remotePasswords
+            const syncResult = await withSyncTimeout(
+              window.socialHub.syncWorkspaceCredentialsWithCloud(ws.id, remotePasswords),
+              `Local password sync ${ws.id}`
             )
 
             // Only write to Firestore if remote records actually need updating
             if (syncResult && Array.isArray(syncResult.mergedRecords)) {
               if (syncResult.remoteUpdated) {
-                const writeResult = await syncWorkspacePasswords(
-                  user,
-                  ws.id,
-                  syncResult.mergedRecords,
-                  db
+                const writeResult = await withSyncTimeout(
+                  syncWorkspacePasswords(currentUser, ws.id, syncResult.mergedRecords, db),
+                  `Upload passwords ${ws.id}`
                 )
                 if (writeResult.synced) {
                   syncedWorkspacesRef.current.add(ws.id)
-                  setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
-                  setWorkspaceSyncErrors((prev) => {
-                    const next = { ...prev }
-                    delete next[ws.id]
-                    return next
-                  })
+                  if (mountedRef.current) {
+                    setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+                    setWorkspaceSyncErrors((prev) => {
+                      const next = { ...prev }
+                      delete next[ws.id]
+                      return next
+                    })
+                  }
                   console.log(
                     `[PASSWORDS][SYNC][SUCCESS] Workspace: ${ws.id} successfully verified with ${syncResult.mergedRecords.length} records.`
                   )
                 } else {
-                  setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
-                  setWorkspaceSyncErrors((prev) => ({ ...prev, [ws.id]: writeResult.reason }))
+                  if (mountedRef.current) {
+                    setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
+                    setWorkspaceSyncErrors((prev) => ({ ...prev, [ws.id]: writeResult.reason }))
+                  }
                   hasAnyError = true
                   lastErrorMessage = writeResult.reason
                   console.error(
@@ -172,24 +223,30 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
               } else {
                 // Remote records already identical in Firestore; skip redundant network write
                 syncedWorkspacesRef.current.add(ws.id)
-                setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
-                setWorkspaceSyncErrors((prev) => {
-                  const next = { ...prev }
-                  delete next[ws.id]
-                  return next
-                })
+                if (mountedRef.current) {
+                  setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+                  setWorkspaceSyncErrors((prev) => {
+                    const next = { ...prev }
+                    delete next[ws.id]
+                    return next
+                  })
+                }
                 console.log(
                   `[PASSWORDS][SYNC][UP_TO_DATE] Workspace: ${ws.id} already in sync (${syncResult.mergedRecords.length} records). Skipping redundant Firestore write.`
                 )
               }
             } else {
               syncedWorkspacesRef.current.add(ws.id)
-              setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+              if (mountedRef.current) {
+                setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'synced' }))
+              }
             }
           } catch (wsErr) {
             const msg = wsErr instanceof Error ? wsErr.message : 'Workspace sync failed'
-            setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
-            setWorkspaceSyncErrors((prev) => ({ ...prev, [ws.id]: msg }))
+            if (mountedRef.current) {
+              setWorkspaceSyncStatuses((prev) => ({ ...prev, [ws.id]: 'failed' }))
+              setWorkspaceSyncErrors((prev) => ({ ...prev, [ws.id]: msg }))
+            }
             hasAnyError = true
             lastErrorMessage = msg
             console.error(`[PASSWORDS][SYNC][ERROR] Workspace ${ws.id} sync error:`, wsErr)
@@ -198,64 +255,67 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
 
         await loadCredentials()
 
-        if (hasAnyError) {
-          setSyncError(lastErrorMessage)
-          setCloudStatus('failed')
-        } else {
-          setSyncError(null)
-          setCloudStatus('synced')
+        if (mountedRef.current) {
+          if (hasAnyError) {
+            setSyncError(lastErrorMessage)
+            setCloudStatus('failed')
+          } else {
+            setSyncError(null)
+            setCloudStatus('synced')
+          }
         }
       } catch (err) {
         console.error('[PASSWORDS][SYNC] Cloud synchronization error:', err)
         const msg = err instanceof Error ? err.message : 'Cloud synchronization failed.'
-        setSyncError(msg)
-        setCloudStatus('failed')
+        if (mountedRef.current) {
+          setSyncError(msg)
+          setCloudStatus('failed')
+        }
       } finally {
         isSyncingRef.current = false
       }
     },
-    [user, loadCredentials]
+    [loadCredentials]
   )
 
   // Re-sync on network connectivity return
   useEffect(() => {
     const handleOnline = () => {
       console.log('[PASSWORDS] Network online event received. Retrying sync...')
-      if (user && user.uid) {
+      if (userRef.current && userRef.current.uid) {
         void runCloudSync(true)
       }
     }
     window.addEventListener('online', handleOnline)
     return () => window.removeEventListener('online', handleOnline)
-  }, [user, runCloudSync])
+  }, [runCloudSync])
 
   // Initialize and load credentials on mount and when user changes
   useEffect(() => {
-    let isMounted = true
     syncedWorkspacesRef.current.clear()
+    attemptedWorkspacesRef.current.clear()
 
-    const initialize = async () => {
-      await loadCredentials()
-      if (isMounted) {
-        if (user && user.uid) {
-          void runCloudSync(true)
-        } else {
-          setCloudStatus('local')
-          setWorkspaceSyncStatuses({})
-        }
-      }
+    void loadCredentials()
+    if (user && user.uid) {
+      void runCloudSync(true)
+    } else {
+      setCloudStatus('local')
+      setWorkspaceSyncStatuses({})
     }
-
-    void initialize()
 
     let offUpdate: (() => void) | undefined
     try {
       if (typeof window.socialHub?.onPasswordsUpdated === 'function') {
-        offUpdate = window.socialHub.onPasswordsUpdated(() => {
-          if (isMounted) {
+        offUpdate = window.socialHub.onPasswordsUpdated((payload) => {
+          if (mountedRef.current) {
             void loadCredentials()
-            if (user && user.uid) {
-              void runCloudSync(false)
+            if (payload?.source === 'cloud-sync') return
+            if (userRef.current && userRef.current.uid) {
+              if (payload?.workspaceId) {
+                syncedWorkspacesRef.current.delete(payload.workspaceId)
+                attemptedWorkspacesRef.current.delete(payload.workspaceId)
+              }
+              void runCloudSync(false, payload?.workspaceId)
             }
           }
         })
@@ -265,7 +325,6 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
     }
 
     return () => {
-      isMounted = false
       offUpdate?.()
     }
   }, [user?.uid, runCloudSync, loadCredentials])
@@ -273,11 +332,13 @@ export function PasswordManager({ user, workspaces, anchorStyle, onClose, showTo
   // Synchronize newly added or switched workspaces
   useEffect(() => {
     if (!user || !user.uid) return
-    const unsynced = workspaces.filter((ws) => !syncedWorkspacesRef.current.has(ws.id))
+    const unsynced = workspaces.filter(
+      (ws) => !syncedWorkspacesRef.current.has(ws.id) && !attemptedWorkspacesRef.current.has(ws.id)
+    )
     if (unsynced.length > 0 && !isSyncingRef.current) {
       void runCloudSync(false)
     }
-  }, [workspaces, user, runCloudSync])
+  }, [workspaces, user?.uid, runCloudSync])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

@@ -58,6 +58,7 @@ export interface SocialHubAPI {
   }) => void): () => void
   onOverlayClosed?(callback: () => void): () => void
   requestMainDialog?(kind: 'confirm-logout'): Promise<void>
+  openExternalUrl?(url: string): Promise<boolean>
   onOpenMainDialog?(callback: (kind: 'confirm-logout') => void): () => void
   onState(callback: (state: HubState) => void): () => void
   onDownload(callback: (update: DownloadUpdate) => void): () => void
@@ -85,7 +86,7 @@ export interface SocialHubAPI {
   copyPassword(id: string): Promise<boolean>
   updateCredential(payload: { id: string; username: string; password?: string }): Promise<unknown>
   deleteCredential(id: string): Promise<boolean>
-  onPasswordsUpdated(callback: (payload?: { workspaceId?: string; accountId?: string }) => void): () => void
+  onPasswordsUpdated(callback: (payload?: { workspaceId?: string; accountId?: string; source?: 'cloud-sync' | 'local' }) => void): () => void
   getCloudPasswordStatus(): Promise<{ unlocked: boolean; configured?: boolean }>
   setupCloudPassword(masterPassword: string): Promise<{ metadata: UserPasswordCryptoMetadata }>
   unlockCloudPassword(masterPassword: string, metadata: UserPasswordCryptoMetadata): Promise<{ success: boolean }>
@@ -173,8 +174,8 @@ const api: SocialHubAPI = {
   lockCloudPassword: () => ipcRenderer.invoke('hub:passwords-cloud-lock'),
   syncWorkspaceCredentialsWithCloud: (workspaceId, remoteRecords) =>
     ipcRenderer.invoke('hub:passwords-cloud-sync-workspace', { workspaceId, remoteRecords }),
-  encryptCredentialForCloud: (credentialId) =>
-    ipcRenderer.invoke('hub:passwords-cloud-encrypt-single', credentialId)
+  encryptCredentialForCloud: (credentialId) => ipcRenderer.invoke('hub:passwords-cloud-encrypt-single', credentialId),
+  openExternalUrl: (url) => ipcRenderer.invoke('hub:open-external-url', url)
 }
 
 function subscribe<T>(channel: string, callback: (value: T) => void): () => void {

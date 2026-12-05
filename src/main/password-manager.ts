@@ -630,9 +630,11 @@ export class PasswordManager {
           if (!localMatch.pendingSync) {
             try {
               const currentLocalPass = this.encryption.decrypt(localMatch.passwordEncrypted)
+              const remotePassTrimmed = (plaintextRec.pass_value || '').trim()
+              const remoteNameTrimmed = (plaintextRec.pass_name || '').trim()
               if (
-                currentLocalPass !== plaintextRec.pass_value ||
-                localMatch.username !== plaintextRec.pass_name ||
+                currentLocalPass !== remotePassTrimmed ||
+                localMatch.username !== remoteNameTrimmed ||
                 normalizeOrigin(localMatch.origin) !== normalizeOrigin(plaintextRec.pass_link)
               ) {
                 this.saveCredentialFromCloud(

@@ -224,6 +224,9 @@ for (let i = 0; i < accounts.length; i++) {
         'sec-ch-ua': '"Chromium";v="130"',
         'sec-ch-ua-mobile': '?0',
         'sec-ch-ua-platform': '"Windows"',
+        'sec-ch-ua-full-version-list': '"Chromium";v="130.0.0.0"',
+        'sec-ch-ua-platform-version': '"15.0.0"',
+        'sec-ch-ua-arch': '"x86"',
         Authorization: 'Bearer token-123'
       }
     },
@@ -233,6 +236,9 @@ for (let i = 0; i < accounts.length; i++) {
   assert.equal(filteredHeaders['sec-ch-ua'], undefined)
   assert.equal(filteredHeaders['sec-ch-ua-mobile'], undefined)
   assert.equal(filteredHeaders['sec-ch-ua-platform'], undefined)
+  assert.equal(filteredHeaders['sec-ch-ua-full-version-list'], undefined)
+  assert.equal(filteredHeaders['sec-ch-ua-platform-version'], undefined)
+  assert.equal(filteredHeaders['sec-ch-ua-arch'], undefined)
   assert.equal(filteredHeaders['Authorization'], 'Bearer token-123')
 }
 
@@ -252,6 +258,37 @@ assert.ok(newSess, 'New account must have persist:account-<id> session')
 assert.equal(newSess.userAgent, FIREFOX_UA)
 assert.equal(newView.webContents.userAgent, FIREFOX_UA)
 assert.equal(newSess.beforeSendHeadersCount, 1)
+
+// 3b. Verify newly created workspace + new Gmail account + reused session in temp view
+const ws2GmailId = '99999999-9999-4999-8999-999999999999'
+mockAccounts.setActiveWorkspace = () => {}
+mockAccounts.add = (name, appId, url, workspaceId) => {
+  const added = {
+    id: ws2GmailId,
+    workspaceId: workspaceId || 'ws-2',
+    appId: appId || 'gmail',
+    name: name || 'Gmail Work 2',
+    url: url || 'https://mail.google.com/',
+    muted: false,
+    permissions: defaultPerms
+  }
+  accounts.push(added)
+  return added
+}
+vm.addAccount('Gmail Work 2', 'gmail', 'https://mail.google.com/', 'ws-2')
+const ws2GmailView = createdViews.at(-1)
+const ws2GmailSess = sessionsByPartition.get(`persist:account-${ws2GmailId}`)
+assert.ok(ws2GmailSess, 'New workspace Gmail account must use persist:account-<id>')
+assert.equal(ws2GmailSess.userAgent, FIREFOX_UA)
+assert.equal(ws2GmailView.webContents.userAgent, FIREFOX_UA)
+assert.equal(ws2GmailSess.beforeSendHeadersCount, 1)
+
+// Reusing that session via external link temp view must not register duplicate header listeners
+ws2GmailView.webContents.windowOpenHandler({ url: 'https://example.com/docs' })
+const ws2TempView = createdViews.at(-1)
+assert.equal(ws2TempView.opts.webPreferences.session, ws2GmailSess)
+assert.equal(ws2TempView.webContents.userAgent, FIREFOX_UA)
+assert.equal(ws2GmailSess.beforeSendHeadersCount, 1)
 
 // 4. Verify temporary test files, IPC, and UI entry points are removed
 assert.equal(existsSync(resolve('src/renderer/long-press.ts')), false, 'long-press.ts must be removed')

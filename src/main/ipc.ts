@@ -108,7 +108,7 @@ export function registerIpc(
     const overlay = views.getOverlayWebContents?.()
     if (overlay) overlay.send('hub:downloads', items)
   }
-  const broadcastPasswordsUpdated = (payload?: { workspaceId?: string; accountId?: string }): void => {
+  const broadcastPasswordsUpdated = (payload?: { workspaceId?: string; accountId?: string; source?: 'cloud-sync' | 'local' }): void => {
     if (!window.isDestroyed()) {
       window.webContents.send('hub:passwords-updated', payload)
     }
@@ -207,7 +207,7 @@ export function registerIpc(
     passwordManager.reconcileWorkspaceIds(accounts.listWorkspaces(), accounts.list())
     const result = passwordManager.syncWorkspaceCredentialsWithCloud(data.workspaceId.trim(), remoteRecords)
     if (result.localUpdated) {
-      broadcastPasswordsUpdated()
+      broadcastPasswordsUpdated({ workspaceId: data.workspaceId.trim(), source: 'cloud-sync' })
     }
     return result
   })
@@ -249,6 +249,47 @@ export function registerIpc(
 
     return passwordManager.getFillCredential(data.id.trim(), account.workspaceId, origin)
   })
+  views.setCredentialCommitHandler?.(({ workspaceId, accountId, origin, username, password }) => {
+    if (!passwordManager) return
+    try {
+      passwordManager.saveCredential(workspaceId, accountId, origin, username, password)
+      broadcastPasswordsUpdated({ workspaceId, accountId })
+    } catch (error) {
+      console.warn('[PASSWORDS][SAVE] Pending credential commit failed:', error)
+    }
+  })
+
+  ipcMain.on('hub:passwords-pending-identifier', (event, payload: unknown) => {
+    const senderFrame = event.senderFrame
+    if (!senderFrame) return
+    const accountId = views.accountForWebContents(event.sender)
+    if (!accountId) return
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+    const data = payload as { identifier?: unknown }
+    if (typeof data.identifier !== 'string' || !data.identifier.trim()) return
+    const frameOrigin = senderFrame.url ? new URL(senderFrame.url).origin : ''
+    if (!frameOrigin || frameOrigin.startsWith('data:') || frameOrigin.startsWith('about:')) return
+    views.setPendingIdentifier?.(accountId, frameOrigin, data.identifier)
+  })
+
+  ipcMain.on('hub:passwords-stage-pending', (event, payload: unknown) => {
+    const senderFrame = event.senderFrame
+    if (!senderFrame) return
+    const accountId = views.accountForWebContents(event.sender)
+    if (!accountId) return
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+    const data = payload as { username?: unknown; password?: unknown }
+    if (typeof data.password !== 'string' || !data.password.trim()) return
+    const frameOrigin = senderFrame.url ? new URL(senderFrame.url).origin : ''
+    if (!frameOrigin || frameOrigin.startsWith('data:') || frameOrigin.startsWith('about:')) return
+    const username = typeof data.username === 'string' ? data.username.trim() : ''
+    views.stagePendingCredential?.(accountId, senderFrame.url, {
+      origin: frameOrigin,
+      username,
+      password: data.password
+    })
+  })
+
   ipcMain.on('hub:passwords-auto-save', (event, payload: unknown) => {
     const senderFrame = event.senderFrame
     if (!senderFrame) return
@@ -265,13 +306,11 @@ export function registerIpc(
     if (!frameOrigin || frameOrigin.startsWith('data:') || frameOrigin.startsWith('about:')) return
 
     const username = typeof data.username === 'string' ? data.username.trim() : ''
-
-    try {
-      passwordManager.saveCredential(account.workspaceId, account.id, frameOrigin, username, data.password)
-      broadcastPasswordsUpdated({ workspaceId: account.workspaceId, accountId: account.id })
-    } catch (error) {
-      console.warn('[PASSWORDS][SAVE] Auto-save failed:', error)
-    }
+    views.stagePendingCredential?.(accountId, senderFrame.url, {
+      origin: frameOrigin,
+      username,
+      password: data.password
+    })
   })
   ipcMain.handle('hub:google-auth-token', async (event) => {
     guard(event)
@@ -708,6 +747,23 @@ export function registerIpc(
     if (kind !== 'confirm-logout') throw new Error('Invalid dialog request.')
     views.closeFloatingOverlay()
     if (!window.isDestroyed()) window.webContents.send('hub:open-main-dialog', kind)
+  })
+  ipcMain.handle('hub:open-external-url', async (event, rawUrl: unknown) => {
+    guard(event)
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      throw new Error('Invalid external URL.')
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(rawUrl.trim())
+    } catch {
+      throw new Error('Invalid external URL.')
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      throw new Error('Unsupported external URL protocol.')
+    }
+    await shell.openExternal(parsed.toString())
+    return true
   })
   ipcMain.on('hub:set-sidebar-overlay', (event, active: unknown) => {
     if (event.sender !== window.webContents) {

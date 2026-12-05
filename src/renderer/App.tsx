@@ -10,6 +10,8 @@ import {
   CheckCheck,
   ChevronDown,
   Download,
+  FileText,
+  Globe,
   KeyRound,
   Layers,
   Link,
@@ -24,8 +26,9 @@ import {
   PhoneCall,
   Plus,
   RefreshCw,
-  Settings2,
+  Shield,
   ShieldCheck,
+  Star,
   Sun,
   Trash2,
   User as UserIcon,
@@ -40,7 +43,7 @@ import type { Account, AccountNavigationState, HubDownloadItem, HubNotificationI
 import { DEFAULT_ACCOUNT_PERMISSIONS } from '../main/types'
 import { DownloadsCenter } from './DownloadsCenter'
 import { APP_CATALOG, CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
-import { getFirebaseAuth, logoutUser, getFirebaseFirestore } from './firebase'
+import { fetchAppRemoteConfig, getFirebaseAuth, getFirebaseFirestore, getRemoteConfigDefaults, logoutUser, type RemoteConfigValues } from './firebase'
 import { syncUserDocument, resetUserSyncCache } from './firebase-users'
 import {
   syncUserWorkspaces,
@@ -131,7 +134,6 @@ export default function App() {
   const [activeCallCount, setActiveCallCount] = useState(0)
   const [menu, setMenu] = useState<AccountMenu>(null)
   const [dialog, setDialog] = useState<EditorDialog>(null)
-  const [trayMenuOpen, setTrayMenuOpen] = useState(false)
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
@@ -141,6 +143,7 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
   const [firebaseAuthChecked, setFirebaseAuthChecked] = useState(false)
+  const [remoteConfig, setRemoteConfig] = useState<RemoteConfigValues>(() => getRemoteConfigDefaults())
   const toastTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyLinkTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -315,6 +318,9 @@ export default function App() {
     const offNotifications = window.socialHub.onNotifications((items) => {
       if (active) setNotifications(items)
     })
+    void fetchAppRemoteConfig().then((values) => {
+      if (active) setRemoteConfig(values)
+    })
     const offDownloads = window.socialHub.onDownloads?.((items) => {
       if (active) setDownloads(items)
     })
@@ -330,7 +336,6 @@ export default function App() {
     const closeMenusOutside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      if (!target.closest('.tray-setting')) setTrayMenuOpen(false)
       if (!target.closest('.context-menu, .account-row')) setMenu(null)
       if (!target.closest('.workspace-dropdown-container')) setWorkspaceMenuOpen(false)
       if (!target.closest('.account-sort-container')) setSortMenuOpen(false)
@@ -346,7 +351,6 @@ export default function App() {
       setPasswordsOpen(false)
       setPermissionsOpen(false)
       setProfileMenuOpen(false)
-      setTrayMenuOpen(false)
     })
     const offOpenMainDialog = window.socialHub.onOpenMainDialog?.((kind) => {
       if (kind === 'confirm-logout') {
@@ -355,7 +359,6 @@ export default function App() {
         setPasswordsOpen(false)
         setPermissionsOpen(false)
         setProfileMenuOpen(false)
-        setTrayMenuOpen(false)
         setDialog({ kind: 'confirm-logout' })
       }
     })
@@ -534,6 +537,7 @@ export default function App() {
   useEffect(() => {
     if (!firebaseUser) return
     const unsubscribe = window.socialHub.onPasswordsUpdated((payload) => {
+      if (payload?.source === 'cloud-sync') return
       const targetWsId = payload?.workspaceId || state.activeWorkspaceId
       if (targetWsId) {
         void syncWorkspacePasswordsToCloud(targetWsId)
@@ -631,7 +635,6 @@ export default function App() {
     setPasswordsOpen(false)
     setPermissionsOpen(false)
     setProfileMenuOpen(false)
-    setTrayMenuOpen(false)
   }, [])
 
   const toggleFloatingPanel = useCallback(
@@ -663,7 +666,7 @@ export default function App() {
           downloads: { width: 400, height: 460 },
           permissions: { width: 400, height: 490 },
           passwords: { width: 400, height: 480 },
-          profile: { width: 310, height: 320 }
+          profile: { width: 310, height: 480 }
         }[panel]
         const rect = anchorBtn?.getBoundingClientRect()
         const bounds = {
@@ -696,7 +699,6 @@ export default function App() {
       setPasswordsOpen(panel === 'passwords')
       setPermissionsOpen(panel === 'permissions')
       setProfileMenuOpen(panel === 'profile')
-      if (panel !== 'profile') setTrayMenuOpen(false)
     },
     [
       closeAllFloatingPanels,
@@ -1575,6 +1577,7 @@ export default function App() {
           style={computeToolbarAnchorStyle(profileBtnRef.current)}
           role="menu"
           aria-label="Profile and settings"
+          data-latest-version={remoteConfig.rc_int_latest_version}
           onClick={(event) => event.stopPropagation()}
         >
           <div className="profile-menu-section">
@@ -1640,52 +1643,85 @@ export default function App() {
               <span className={`switch ${state.preferences.doNotDisturb ? 'on' : ''}`} />
             </button>
 
-            <div className="footer-row">
-              <span><Settings2 size={15} /> Preferences</span>
-              <div className="tray-setting">
-                <button
-                  type="button"
-                  className="small-select"
-                  aria-haspopup="menu"
-                  aria-expanded={trayMenuOpen}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setTrayMenuOpen((open) => !open)
-                  }}
-                >
-                  Close to tray <ChevronDown size={13} />
-                </button>
-                {trayMenuOpen && (
-                  <div className="tray-menu" role="menu" onClick={(event) => event.stopPropagation()}>
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={state.preferences.minimizeToTray}
-                      onClick={() => {
-                        void setPreference('minimizeToTray', true)
-                        setTrayMenuOpen(false)
-                      }}
-                    >
-                      Minimize to tray
-                      {state.preferences.minimizeToTray && <Check size={13} />}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={!state.preferences.minimizeToTray}
-                      onClick={() => {
-                        void setPreference('minimizeToTray', false)
-                        setTrayMenuOpen(false)
-                      }}
-                    >
-                      Quit when closing
-                      {!state.preferences.minimizeToTray && <Check size={13} />}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <button
+              type="button"
+              className="startup-row"
+              onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}
+            >
+              <span><Volume2 size={15} /> Launch at startup</span>
+              <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
+            </button>
+          </div>
 
+          <div className="profile-menu-section">
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => {
+                setProfileMenuOpen(false)
+                void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_link_feedback)
+              }}
+            >
+              <span className="profile-link-left">
+                <MessageSquare size={15} />
+                <span>Feedback</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => {
+                setProfileMenuOpen(false)
+                void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_link_pp)
+              }}
+            >
+              <span className="profile-link-left">
+                <Shield size={15} />
+                <span>Privacy Policy</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => {
+                setProfileMenuOpen(false)
+                void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_link_rating)
+              }}
+            >
+              <span className="profile-link-left">
+                <Star size={15} />
+                <span>Rate App</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => {
+                setProfileMenuOpen(false)
+                void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_link_tnc)
+              }}
+            >
+              <span className="profile-link-left">
+                <FileText size={15} />
+                <span>Terms &amp; Conditions</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="profile-link-btn"
+              onClick={() => {
+                setProfileMenuOpen(false)
+                void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_link_web)
+              }}
+            >
+              <span className="profile-link-left">
+                <Globe size={15} />
+                <span>Website</span>
+              </span>
+            </button>
+          </div>
+
+          <div className="profile-menu-section">
             <div className="preferences-appearance-row" role="region" aria-label="Appearance settings">
               <span className="appearance-label">Appearance</span>
               <div className="theme-toggle-group" role="radiogroup" aria-label="Theme selection">
@@ -1724,15 +1760,6 @@ export default function App() {
                 </button>
               </div>
             </div>
-
-            <button
-              type="button"
-              className="startup-row"
-              onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}
-            >
-              <span><Volume2 size={15} /> Launch at startup</span>
-              <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
-            </button>
           </div>
         </div>
       )}

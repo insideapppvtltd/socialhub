@@ -24,7 +24,6 @@ import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
 
 const DEFAULT_APP = APP_CATALOG[0]
 const FIREFOX_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0'
-const CLIENT_HINT_HEADERS = new Set(['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'])
 const ALLOWED_PERMISSIONS = new Set([
   'notifications',
   'media',
@@ -110,6 +109,81 @@ function isAuthFlowUrl(targetUrl: string): boolean {
   }
 }
 
+export interface PendingCredential {
+  accountId: string
+  workspaceId: string
+  origin: string
+  username: string
+  password: string
+  stagedUrl: string
+  stagedAt: number
+}
+
+export function isAuthChallengeOrLoginUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    const host = parsed.hostname.toLowerCase()
+    const path = parsed.pathname.toLowerCase()
+    const search = parsed.search.toLowerCase()
+    if (AUTH_PROVIDER_HOSTS.has(host) || /^accounts\.google\.[a-z.]+$/i.test(host)) {
+      if (
+        path.includes('/signin') ||
+        path.includes('/servicelogin') ||
+        path.includes('/interactivelogin') ||
+        path.includes('/challenge') ||
+        path.includes('/accountchooser') ||
+        path.includes('/rejected') ||
+        path.includes('/oauth') ||
+        path.includes('/checkcookie') ||
+        path.startsWith('/v3/') ||
+        path === '/'
+      ) {
+        return true
+      }
+    }
+    if (
+      /\/(login|signin|sign-in|auth|oauth|challenge|rejected|password-reset|forgot-password|register|signup)(\/|$)/i.test(
+        path
+      )
+    ) {
+      return true
+    }
+    if (/[?&](error|login_error|auth_failed)=/i.test(search)) {
+      return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+export function isCredibleAuthSuccess(
+  accountUrl: string,
+  pending: Pick<PendingCredential, 'origin' | 'stagedUrl'>,
+  currentUrl: string
+): boolean {
+  if (!isHttpsUrl(currentUrl)) return false
+  if (isAuthChallengeOrLoginUrl(currentUrl)) return false
+  try {
+    const current = new URL(currentUrl)
+    const staged = new URL(pending.stagedUrl || pending.origin)
+    if (isAuthFlowUrl(pending.stagedUrl || pending.origin)) {
+      if (isSameAppFamily(accountUrl, currentUrl)) return true
+      if (current.hostname.toLowerCase().endsWith('.google.com') && current.hostname.toLowerCase() !== 'accounts.google.com') {
+        return true
+      }
+      if (current.origin !== staged.origin) return true
+      return false
+    }
+    if (current.origin === staged.origin) {
+      return current.pathname !== staged.pathname
+    }
+    return isSameAppFamily(accountUrl, currentUrl)
+  } catch {
+    return false
+  }
+}
+
 export class ViewManager {
   private readonly views = new Map<string, WebContentsView>()
   private readonly tempViews = new Map<string, WebContentsView>()
@@ -126,6 +200,15 @@ export class ViewManager {
   private readonly domUnreadUpdatedAt = new Map<string, number>()
   private readonly unsupported = new Set<string>()
   private readonly navStates = new Map<string, AccountNavigationState>()
+  private readonly pendingIdentifiers = new Map<string, { origin: string; identifier: string }>()
+  private readonly pendingCredentials = new Map<string, PendingCredential>()
+  private onCommitPendingCredential?: (credential: {
+    workspaceId: string
+    accountId: string
+    origin: string
+    username: string
+    password: string
+  }) => void
   private readonly bounds = { x: SIDEBAR_WIDTH, y: TOP_CHROME_HEIGHT, width: 0, height: 0 }
 
   constructor(
@@ -160,6 +243,85 @@ export class ViewManager {
       ...account,
       unread: this.unread.get(account.id) ?? 0
     }))
+  }
+
+  setCredentialCommitHandler(
+    handler: (credential: {
+      workspaceId: string
+      accountId: string
+      origin: string
+      username: string
+      password: string
+    }) => void
+  ): void {
+    this.onCommitPendingCredential = handler
+  }
+
+  setPendingIdentifier(accountId: string, origin: string, identifier: string): void {
+    const clean = identifier.trim()
+    if (!clean) return
+    this.pendingIdentifiers.set(accountId, { origin, identifier: clean })
+  }
+
+  stagePendingCredential(
+    accountId: string,
+    stagedUrl: string,
+    payload: { origin: string; username: string; password: string }
+  ): void {
+    const account = this.accounts.get(accountId)
+    if (!account || !payload.password.trim()) return
+    let username = payload.username.trim()
+    if (!username) {
+      const remembered = this.pendingIdentifiers.get(accountId)
+      if (remembered && (remembered.origin === payload.origin || isAuthFlowUrl(payload.origin))) {
+        username = remembered.identifier
+      }
+    }
+    this.pendingCredentials.set(accountId, {
+      accountId,
+      workspaceId: account.workspaceId,
+      origin: payload.origin,
+      username,
+      password: payload.password,
+      stagedUrl: stagedUrl || payload.origin,
+      stagedAt: Date.now()
+    })
+  }
+
+  discardPendingCredential(accountId: string): void {
+    this.pendingCredentials.delete(accountId)
+  }
+
+  evaluatePendingCredentialOnNavigation(accountId: string, currentUrl: string): boolean {
+    const pending = this.pendingCredentials.get(accountId)
+    if (!pending) return false
+    const account = this.accounts.get(accountId)
+    if (!account) {
+      this.pendingCredentials.delete(accountId)
+      return false
+    }
+    if (!isCredibleAuthSuccess(account.url, pending, currentUrl)) {
+      if (!isAuthChallengeOrLoginUrl(currentUrl) && !isSameAppFamily(account.url, currentUrl)) {
+        try {
+          if (new URL(currentUrl).origin !== new URL(pending.origin).origin) {
+            this.pendingCredentials.delete(accountId)
+          }
+        } catch {
+          this.pendingCredentials.delete(accountId)
+        }
+      }
+      return false
+    }
+    this.pendingCredentials.delete(accountId)
+    this.pendingIdentifiers.delete(accountId)
+    this.onCommitPendingCredential?.({
+      workspaceId: pending.workspaceId,
+      accountId: pending.accountId,
+      origin: pending.origin,
+      username: pending.username,
+      password: pending.password
+    })
+    return true
   }
 
   activeAccountId(): string | null {
@@ -354,6 +516,8 @@ export class ViewManager {
     this.unread.clear()
     this.unsupported.clear()
     this.navStates.clear()
+    this.pendingIdentifiers.clear()
+    this.pendingCredentials.clear()
   }
 
   async logoutConnectedApps(): Promise<{ clearedCount: number; errors: string[] }> {
@@ -510,6 +674,8 @@ export class ViewManager {
     this.unread.delete(id)
     this.unsupported.delete(id)
     this.navStates.delete(id)
+    this.pendingIdentifiers.delete(id)
+    this.pendingCredentials.delete(id)
     this.notifications.dismissAllCallsForAccount(id)
     this.accounts.remove(id)
     const nextId = this.accounts.activeId()
@@ -539,6 +705,8 @@ export class ViewManager {
     this.unread.delete(id)
     this.unsupported.delete(id)
     this.navStates.delete(id)
+    this.pendingIdentifiers.delete(id)
+    this.pendingCredentials.delete(id)
     this.notifications.dismissAllCallsForAccount(id)
     this.accounts.remove(id)
     if (this.activeId === id) {
@@ -809,17 +977,7 @@ export class ViewManager {
       this.destroyTemporaryView(accountId)
     }
 
-    const partition = `persist:account-${account.id}`
-    const existingSession = this.sessions.get(account.id)
-    const accountSession = existingSession ?? session.fromPartition(partition)
-    accountSession.setUserAgent(FIREFOX_USER_AGENT)
-    if (!existingSession) {
-      accountSession.setSpellCheckerEnabled(true)
-      this.configureSession(account.id, accountSession)
-      this.sessions.set(account.id, accountSession)
-    } else {
-      this.ensureFirefoxIdentityHeaders(accountSession)
-    }
+    const accountSession = this.getOrConfigureAccountSession(account.id)
 
     const tempView = new WebContentsView({
       webPreferences: {
@@ -912,6 +1070,18 @@ export class ViewManager {
     for (const view of this.views.values()) view.setBounds(this.bounds)
     const tempBounds = this.getTempBounds()
     for (const tempView of this.tempViews.values()) tempView.setBounds(tempBounds)
+    if (this.overlayOpen && this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+      const current = this.overlayView.getBounds()
+      const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
+      const minY = this.overlayPanel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+      const maxW = Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)
+      const maxH = Math.max(120, contentHeight - minY - 14)
+      const nextW = Math.max(240, Math.min(current.width, maxW))
+      const nextH = Math.max(120, Math.min(current.height, maxH))
+      const nextX = Math.max(SIDEBAR_WIDTH + 6, Math.min(current.x, Math.max(SIDEBAR_WIDTH + 6, contentWidth - nextW - 10)))
+      const nextY = Math.max(minY, Math.min(current.y, Math.max(minY, contentHeight - nextH - 10)))
+      this.overlayView.setBounds({ x: nextX, y: nextY, width: nextW, height: nextH })
+    }
   }
 
   resizeToContent(width: number, height: number): void {
@@ -925,7 +1095,7 @@ export class ViewManager {
       const nextHeaders: Record<string, string> = {}
       for (const [key, value] of Object.entries(details.requestHeaders)) {
         const lower = key.toLowerCase()
-        if (lower === 'user-agent' || CLIENT_HINT_HEADERS.has(lower)) continue
+        if (lower === 'user-agent' || lower.startsWith('sec-ch-ua')) continue
         nextHeaders[key] = value
       }
       nextHeaders['User-Agent'] = FIREFOX_USER_AGENT
@@ -933,17 +1103,23 @@ export class ViewManager {
     })
   }
 
-  private createView(account: Omit<Account, 'unread'>): void {
-    const partition = `persist:account-${account.id}`
-    const existingSession = this.sessions.get(account.id)
+  private getOrConfigureAccountSession(accountId: string): Session {
+    const partition = `persist:account-${accountId}`
+    const existingSession = this.sessions.get(accountId)
     const accountSession = existingSession ?? session.fromPartition(partition)
     accountSession.setUserAgent(FIREFOX_USER_AGENT)
     accountSession.setSpellCheckerEnabled(true)
     if (!existingSession) {
-      this.configureSession(account.id, accountSession)
+      this.configureSession(accountId, accountSession)
+      this.sessions.set(accountId, accountSession)
     } else {
       this.ensureFirefoxIdentityHeaders(accountSession)
     }
+    return accountSession
+  }
+
+  private createView(account: Omit<Account, 'unread'>): void {
+    const accountSession = this.getOrConfigureAccountSession(account.id)
     const isWhatsApp = account.appId === 'whatsapp' || account.url.includes('whatsapp.com')
     const view = new WebContentsView({
       webPreferences: {
@@ -1277,16 +1453,26 @@ export class ViewManager {
     const syncNav = () => {
       this.updateNavigationState(accountId)
     }
+    const checkPendingAuth = () => {
+      const currentUrl = contents.getURL()
+      if (currentUrl) this.evaluatePendingCredentialOnNavigation(accountId, currentUrl)
+    }
     contents.on('did-start-loading', syncNav)
     contents.on('did-stop-loading', syncNav)
     contents.on('did-navigate', syncNav)
+    contents.on('did-navigate', checkPendingAuth)
     contents.on('did-navigate-in-page', syncNav)
+    contents.on('did-navigate-in-page', checkPendingAuth)
+    contents.on('did-finish-load', checkPendingAuth)
     contents.on('did-fail-load', syncNav)
     contents.once('destroyed', () => {
       contents.removeListener('did-start-loading', syncNav)
       contents.removeListener('did-stop-loading', syncNav)
       contents.removeListener('did-navigate', syncNav)
+      contents.removeListener('did-navigate', checkPendingAuth)
       contents.removeListener('did-navigate-in-page', syncNav)
+      contents.removeListener('did-navigate-in-page', checkPendingAuth)
+      contents.removeListener('did-finish-load', checkPendingAuth)
       contents.removeListener('did-fail-load', syncNav)
     })
   }
@@ -1350,16 +1536,26 @@ export class ViewManager {
     const syncNav = () => {
       this.updateNavigationState(accountId)
     }
+    const checkPendingAuth = () => {
+      const currentUrl = contents.getURL()
+      if (currentUrl) this.evaluatePendingCredentialOnNavigation(accountId, currentUrl)
+    }
     contents.on('did-start-loading', syncNav)
     contents.on('did-stop-loading', syncNav)
     contents.on('did-navigate', syncNav)
+    contents.on('did-navigate', checkPendingAuth)
     contents.on('did-navigate-in-page', syncNav)
+    contents.on('did-navigate-in-page', checkPendingAuth)
+    contents.on('did-finish-load', checkPendingAuth)
     contents.on('did-fail-load', syncNav)
     contents.once('destroyed', () => {
       contents.removeListener('did-start-loading', syncNav)
       contents.removeListener('did-stop-loading', syncNav)
       contents.removeListener('did-navigate', syncNav)
+      contents.removeListener('did-navigate', checkPendingAuth)
       contents.removeListener('did-navigate-in-page', syncNav)
+      contents.removeListener('did-navigate-in-page', checkPendingAuth)
+      contents.removeListener('did-finish-load', checkPendingAuth)
       contents.removeListener('did-fail-load', syncNav)
     })
   }

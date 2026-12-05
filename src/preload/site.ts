@@ -508,6 +508,46 @@ function initPasswordManagerSupport(): void {
     return /\b(card|cc-|cvv|cvc|exp|exp-month|exp-year)\b/i.test(haystack)
   }
 
+  function isNonLoginAuthForm(root: HTMLElement, passwords: HTMLInputElement[]): boolean {
+    if (passwords.length >= 2) return true
+    if (passwords.some((p) => (p.getAttribute('autocomplete') || '').toLowerCase().includes('new-password'))) {
+      return true
+    }
+    const formAction = root instanceof HTMLFormElement ? (root.getAttribute('action') || '').toLowerCase() : ''
+    if (/(register|signup|sign-up|create-account|reset|forgot|change-password)/i.test(formAction)) {
+      return true
+    }
+    const headingText = Array.from(root.querySelectorAll('h1, h2, h3, [role="heading"]'))
+      .map((el) => (el.textContent || '').trim())
+      .join(' ')
+    if (/\b(create account|sign up|register|reset password|forgot password|change password)\b/i.test(headingText)) {
+      return true
+    }
+    return false
+  }
+
+  function extractVisibleIdentifier(root: HTMLElement): string {
+    const candidates = [
+      root.querySelector<HTMLElement>('[data-identifier]'),
+      root.querySelector<HTMLElement>('#profileIdentifier'),
+      root.querySelector<HTMLElement>('[data-email]'),
+      document.querySelector<HTMLElement>('[data-identifier]'),
+      document.querySelector<HTMLElement>('#profileIdentifier')
+    ]
+    for (const el of candidates) {
+      if (!el) continue
+      const attrVal = el.getAttribute('data-identifier') || el.getAttribute('data-email') || ''
+      if (attrVal.trim()) return attrVal.trim()
+      const text = (el.textContent || '').trim()
+      if (text && /@/.test(text) && text.length <= 120) return text
+    }
+    const hiddenEmail = root.querySelector<HTMLInputElement>(
+      'input[type="email"][readonly], input[type="hidden"][name*="email" i], input[type="hidden"][name="Email"]'
+    )
+    if (hiddenEmail?.value?.trim()) return hiddenEmail.value.trim()
+    return ''
+  }
+
   function findAssociatedInputs(target: HTMLInputElement): {
     usernameInput: HTMLInputElement | null
     passwordInput: HTMLInputElement | null
@@ -698,34 +738,54 @@ function initPasswordManagerSupport(): void {
 
   window.addEventListener('scroll', removeDropdown, { passive: true })
 
-  // Auto-save on form submit or submit button click
-  let lastSavedSignature = ''
-  let lastSavedTime = 0
+  // Stage candidate credentials on form submit/click/Enter; committed only after main process verifies login success
+  let lastStagedSignature = ''
+  let lastStagedTime = 0
+  let lastIdentifierSent = ''
 
-  function captureAndSave(sourceEl: HTMLElement): void {
+  function captureIdentifierStep(sourceEl: HTMLElement): void {
+    const form = sourceEl.closest('form')
+    const root = form || document.body
+    const emailInput = root.querySelector<HTMLInputElement>(
+      'input[type="email"], input[autocomplete="username"], input[autocomplete="email"], input[name="identifier"], input[id="identifierId"]'
+    )
+    const val = emailInput?.value?.trim() || ''
+    if (!val || val === lastIdentifierSent || isOtpInput(emailInput!) || isCreditCardInput(emailInput!)) return
+    lastIdentifierSent = val
+    ipcRenderer.send('hub:passwords-pending-identifier', {
+      origin: window.location.origin,
+      identifier: val
+    })
+  }
+
+  function stagePendingCredential(sourceEl: HTMLElement): void {
     const form = sourceEl.closest('form')
     const root = form || document.body
     const passwords = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="password"]')).filter(
       (p) => !isOtpInput(p) && !isCreditCardInput(p)
     )
-    if (passwords.length === 0) return
+    if (passwords.length === 0) {
+      captureIdentifierStep(sourceEl)
+      return
+    }
+    if (isNonLoginAuthForm(root, passwords)) return
 
     const passwordInput = passwords.find((p) => p.value && p.value.trim().length > 0)
     if (!passwordInput || !passwordInput.value) return
 
     const { usernameInput } = findAssociatedInputs(passwordInput)
-    const username = usernameInput ? usernameInput.value.trim() : ''
+    const username = (usernameInput ? usernameInput.value.trim() : '') || extractVisibleIdentifier(root)
     const password = passwordInput.value
 
     const sig = `${window.location.origin}:${username}:${password}`
     const now = Date.now()
-    if (sig === lastSavedSignature && now - lastSavedTime < 3000) {
+    if (sig === lastStagedSignature && now - lastStagedTime < 1500) {
       return
     }
-    lastSavedSignature = sig
-    lastSavedTime = now
+    lastStagedSignature = sig
+    lastStagedTime = now
 
-    ipcRenderer.send('hub:passwords-auto-save', {
+    ipcRenderer.send('hub:passwords-stage-pending', {
       origin: window.location.origin,
       username,
       password
@@ -736,7 +796,7 @@ function initPasswordManagerSupport(): void {
     'submit',
     (e) => {
       if (e.target instanceof HTMLElement) {
-        captureAndSave(e.target)
+        stagePendingCredential(e.target)
       }
     },
     true
@@ -745,9 +805,9 @@ function initPasswordManagerSupport(): void {
   document.addEventListener(
     'click',
     (e) => {
-      const btn = (e.target as HTMLElement)?.closest('button, input[type="submit"]')
+      const btn = (e.target as HTMLElement)?.closest('button, input[type="submit"], [role="button"]')
       if (btn && btn instanceof HTMLElement) {
-        captureAndSave(btn)
+        stagePendingCredential(btn)
       }
     },
     true
@@ -757,7 +817,7 @@ function initPasswordManagerSupport(): void {
     'keydown',
     (e) => {
       if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
-        captureAndSave(e.target)
+        stagePendingCredential(e.target)
       }
     },
     true
