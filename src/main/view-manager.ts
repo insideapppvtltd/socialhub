@@ -17,7 +17,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AccountManager } from './account-manager'
 import { HubNotifications } from './notifications'
-import { SIDEBAR_WIDTH, NAV_BAR_HEIGHT } from '../shared/layout'
+import { SIDEBAR_WIDTH, TITLEBAR_HEIGHT, TOP_CHROME_HEIGHT } from '../shared/layout'
 import { APP_CATALOG, resolvePlatformName, resolveCatalogAppId } from '../shared/apps'
 import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubDownloadItem } from './types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
@@ -115,13 +115,18 @@ export class ViewManager {
   private readonly tempViews = new Map<string, WebContentsView>()
   private readonly sessions = new Map<string, Session>()
   private readonly headerFilteredSessions = new WeakSet<Session>()
+  private overlayView: WebContentsView | null = null
+  private overlayOpen = false
+  private overlayPanel: string | null = null
+  private overlayBlurClosedAt = 0
+  private overlayUrl: string | null = null
   private activeId: string | null = null
   private sidebarOverlayActive = false
   private readonly unread = new Map<string, number>()
   private readonly domUnreadUpdatedAt = new Map<string, number>()
   private readonly unsupported = new Set<string>()
   private readonly navStates = new Map<string, AccountNavigationState>()
-  private readonly bounds = { x: SIDEBAR_WIDTH, y: 0, width: 0, height: 0 }
+  private readonly bounds = { x: SIDEBAR_WIDTH, y: TOP_CHROME_HEIGHT, width: 0, height: 0 }
 
   constructor(
     private readonly window: BrowserWindow,
@@ -129,7 +134,7 @@ export class ViewManager {
     private readonly notifications: HubNotifications,
     private readonly onStateChanged: () => void,
     private readonly onDownload: (update: DownloadUpdate) => void,
-    private readonly onNotificationsChanged?: () => void,
+    _onNotificationsChanged?: () => void,
     private readonly onDownloadsChanged?: () => void
   ) {}
 
@@ -159,6 +164,115 @@ export class ViewManager {
 
   activeAccountId(): string | null {
     return this.activeId
+  }
+
+  setOverlayRendererUrl(url: string): void {
+    this.overlayUrl = url
+  }
+
+  getOverlayWebContents(): WebContents | null {
+    if (!this.overlayView || this.overlayView.webContents.isDestroyed()) return null
+    return this.overlayView.webContents
+  }
+
+  private ensureOverlayView(): WebContentsView | null {
+    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+      return this.overlayView
+    }
+    if (!this.overlayUrl) return null
+    const overlay = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, '../preload/index.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    })
+    overlay.setBackgroundColor('#00000000')
+    overlay.setVisible(false)
+    this.window.contentView.addChildView(overlay)
+    overlay.webContents.on('blur', () => {
+      if (this.overlayOpen) {
+        this.overlayBlurClosedAt = Date.now()
+        this.closeFloatingOverlay()
+      }
+    })
+    const sep = this.overlayUrl.includes('?') ? '&' : '?'
+    void overlay.webContents.loadURL(`${this.overlayUrl}${sep}overlay=1`)
+    this.overlayView = overlay
+    return overlay
+  }
+
+  openFloatingOverlay(payload: {
+    panel: 'notifications' | 'downloads' | 'permissions' | 'passwords' | 'profile'
+    bounds: { x: number; y: number; width: number; height: number }
+    profile?: {
+      displayName?: string | null
+      email?: string | null
+      photoURL?: string | null
+      uid?: string
+      isAnonymous?: boolean
+    }
+  }): boolean {
+    if (
+      this.overlayPanel === payload.panel &&
+      Date.now() - this.overlayBlurClosedAt < 200
+    ) {
+      this.overlayPanel = null
+      return false
+    }
+    const overlay = this.ensureOverlayView()
+    if (!overlay) return false
+
+    const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
+    const minY = payload.panel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+    const w = Math.max(240, Math.min(Math.round(payload.bounds.width), Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)))
+    const h = Math.max(160, Math.min(Math.round(payload.bounds.height), Math.max(160, contentHeight - minY - 14)))
+    const x = Math.max(SIDEBAR_WIDTH + 6, Math.min(Math.round(payload.bounds.x), Math.max(SIDEBAR_WIDTH + 6, contentWidth - w - 10)))
+    const y = Math.max(minY, Math.min(Math.round(payload.bounds.y), Math.max(minY, contentHeight - h - 10)))
+
+    this.window.contentView.addChildView(overlay)
+    overlay.setBounds({ x, y, width: w, height: h })
+    overlay.setVisible(true)
+    overlay.webContents.focus()
+    this.overlayOpen = true
+    this.overlayPanel = payload.panel
+
+    const sendPayload = (): void => {
+      if (!overlay.webContents.isDestroyed()) {
+        overlay.webContents.send('hub:overlay-panel', payload)
+      }
+    }
+    if (overlay.webContents.isLoading()) {
+      overlay.webContents.once('did-finish-load', sendPayload)
+    } else {
+      sendPayload()
+    }
+    return true
+  }
+
+  closeFloatingOverlay(): void {
+    const wasOpen = this.overlayOpen
+    this.overlayOpen = false
+    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+      this.overlayView.setVisible(false)
+    }
+    if (wasOpen && !this.window.isDestroyed()) {
+      this.window.webContents.send('hub:overlay-closed')
+    }
+  }
+
+  resizeFloatingOverlay(size: { width?: number; height?: number }): void {
+    if (!this.overlayOpen || !this.overlayView || this.overlayView.webContents.isDestroyed()) return
+    const current = this.overlayView.getBounds()
+    const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
+    const minY = this.overlayPanel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+    const maxW = Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)
+    const maxH = Math.max(120, contentHeight - minY - 14)
+    const nextW = typeof size.width === 'number' ? Math.max(240, Math.min(Math.round(size.width), maxW)) : current.width
+    const nextH = typeof size.height === 'number' ? Math.max(120, Math.min(Math.round(size.height), maxH)) : current.height
+    const nextX = Math.max(SIDEBAR_WIDTH + 6, Math.min(current.x, Math.max(SIDEBAR_WIDTH + 6, contentWidth - nextW - 10)))
+    this.overlayView.setBounds({ x: nextX, y: current.y, width: nextW, height: nextH })
   }
 
   accountForWebContents(contents: WebContents): string | undefined {
@@ -224,6 +338,7 @@ export class ViewManager {
   }
 
   private destroyAllAccountViews(): void {
+    this.closeFloatingOverlay()
     for (const view of this.views.values()) {
       try {
         view.setVisible(false)
@@ -720,6 +835,9 @@ export class ViewManager {
     tempView.setBounds(this.getTempBounds())
     tempView.setVisible(false)
     this.window.contentView.addChildView(tempView)
+    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+      this.window.contentView.addChildView(this.overlayView)
+    }
     this.tempViews.set(accountId, tempView)
     this.configureTempWebContents(accountId, tempView.webContents)
     tempView.webContents.setUserAgent(FIREFOX_USER_AGENT)
@@ -783,12 +901,7 @@ export class ViewManager {
   }
 
   private getTempBounds(): { x: number; y: number; width: number; height: number } {
-    return {
-      x: this.bounds.x,
-      y: NAV_BAR_HEIGHT,
-      width: this.bounds.width,
-      height: Math.max(0, this.bounds.height - NAV_BAR_HEIGHT)
-    }
+    return { ...this.bounds }
   }
 
   resize(x: number, y: number, width: number, height: number): void {
@@ -802,7 +915,7 @@ export class ViewManager {
   }
 
   resizeToContent(width: number, height: number): void {
-    this.resize(SIDEBAR_WIDTH, 0, width - SIDEBAR_WIDTH, height)
+    this.resize(SIDEBAR_WIDTH, TOP_CHROME_HEIGHT, width - SIDEBAR_WIDTH, Math.max(0, height - TOP_CHROME_HEIGHT))
   }
 
   private ensureFirefoxIdentityHeaders(accountSession: Session): void {
@@ -847,6 +960,9 @@ export class ViewManager {
     view.setBounds(this.bounds)
     view.setVisible(false)
     this.window.contentView.addChildView(view)
+    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+      this.window.contentView.addChildView(this.overlayView)
+    }
     this.views.set(account.id, view)
     this.sessions.set(account.id, accountSession)
     this.unread.set(account.id, 0)
@@ -1359,21 +1475,6 @@ export class ViewManager {
 
       if (state === 'completed' || state === 'interrupted') {
         this.notifications.notifyDownload(update)
-        if (account) {
-          const workspace = this.accounts.getWorkspace(account.workspaceId)
-          this.accounts.addNotification({
-            workspaceId: account.workspaceId,
-            workspaceName: workspace?.name ?? 'Workspace',
-            accountId: account.id,
-            accountName: account.name,
-            accountAppId: account.appId,
-            platformName: platformName ?? resolvePlatformName(account.appId, account.url),
-            type: 'download',
-            title: state === 'completed' ? 'Download complete' : 'Download failed',
-            body: filename
-          })
-          this.onNotificationsChanged?.()
-        }
       }
     }
     item.on('updated', () => {

@@ -1,16 +1,11 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useEffect, useMemo, useState, useCallback, useRef, type CSSProperties } from 'react'
 import {
-  AlertCircle,
   Check,
-  CloudOff,
   Copy,
-  Globe,
   KeyRound,
-  Layers,
   Pencil,
   RefreshCw,
   Search,
-  ShieldCheck,
   Trash2,
   X
 } from 'lucide-react'
@@ -24,6 +19,7 @@ import { doc, getDoc } from 'firebase/firestore'
 interface PasswordManagerProps {
   user: User | null
   workspaces: Workspace[]
+  anchorStyle?: CSSProperties
   onClose: () => void
   showToast: (message: string) => void
 }
@@ -31,7 +27,7 @@ interface PasswordManagerProps {
 type CloudSyncState = 'local' | 'syncing' | 'synced' | 'failed'
 type WorkspaceSyncState = 'local' | 'syncing' | 'synced' | 'failed'
 
-export function PasswordManager({ user, workspaces, onClose, showToast }: PasswordManagerProps) {
+export function PasswordManager({ user, workspaces, anchorStyle, onClose, showToast }: PasswordManagerProps) {
   const [credentials, setCredentials] = useState<CredentialSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -46,8 +42,8 @@ export function PasswordManager({ user, workspaces, onClose, showToast }: Passwo
   const [syncError, setSyncError] = useState<string | null>(null)
 
   // Workspace-level synchronization states
-  const [workspaceSyncStatuses, setWorkspaceSyncStatuses] = useState<Record<string, WorkspaceSyncState>>({})
-  const [workspaceSyncErrors, setWorkspaceSyncErrors] = useState<Record<string, string>>({})
+  const [, setWorkspaceSyncStatuses] = useState<Record<string, WorkspaceSyncState>>({})
+  const [, setWorkspaceSyncErrors] = useState<Record<string, string>>({})
 
   // Synchronization lifecycle guards and stable references
   const isSyncingRef = useRef(false)
@@ -459,112 +455,143 @@ export function PasswordManager({ user, workspaces, onClose, showToast }: Passwo
     }
   }
 
-  return (
-    <div className="passwords-screen" role="region" aria-label="Password Manager">
-      {/* Top Header */}
-      <header className="passwords-header">
-        <div className="passwords-title-area">
-          <div className="passwords-icon-wrap">
-            <KeyRound size={18} />
-          </div>
-          <div>
-            <h2 className="passwords-title">Password Manager</h2>
-            <span className="passwords-subtitle">
-              {credentials.length} saved {credentials.length === 1 ? 'credential' : 'credentials'}
-            </span>
-          </div>
+  const editModal = editingCred ? (
+    <div className="hub-dialog-backdrop" onClick={() => setEditingCred(null)}>
+      <div className="hub-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Edit Credential">
+        <div className="hub-dialog-header">
+          <h3>Edit Credential</h3>
+          <button
+            className="hub-dialog-close"
+            onClick={() => setEditingCred(null)}
+            title="Cancel"
+            aria-label="Cancel"
+          >
+            <X size={16} />
+          </button>
         </div>
 
-        {/* Cloud Sync Status Indicator */}
-        <div className="passwords-sync-control" role="region" aria-label="Cloud sync status">
-          {!user ? (
-            <span className="passwords-sync-pill unconfigured" title="Local machine storage only">
-              <CloudOff size={13} />
-              <span>Local Only</span>
-            </span>
-          ) : cloudStatus === 'syncing' ? (
-            <span className="passwords-sync-pill syncing">
-              <RefreshCw size={13} className="passwords-spin-icon" />
-              <span>Syncing...</span>
-            </span>
-          ) : cloudStatus === 'synced' ? (
-            <div className="passwords-sync-group">
-              <span
-                className="passwords-sync-pill synced"
-                title="Credentials synchronized with Firestore"
-              >
-                <ShieldCheck size={13} />
-                <span>Cloud Synced</span>
-              </span>
-              <button
-                type="button"
-                className="passwords-sync-action-btn"
-                onClick={() => void runCloudSync(true)}
-                title="Synchronize now"
-                aria-label="Synchronize now"
-              >
-                <RefreshCw size={12} />
-              </button>
-            </div>
-          ) : (
-            <div className="passwords-sync-group">
-              <button
-                type="button"
-                className="passwords-sync-pill error"
-                onClick={() => void runCloudSync(true)}
-                title={syncError || 'Sync failed. Click to retry.'}
-              >
-                <AlertCircle size={13} />
-                <span>Sync Failed (Retry)</span>
-              </button>
-            </div>
-          )}
-        </div>
+        <div className="hub-dialog-body">
+          <label className="hub-dialog-field-label">Website Origin</label>
+          <input type="text" value={editingCred.origin} disabled className="hub-dialog-input-disabled" />
 
-        <div className="passwords-search-wrap">
-          <Search size={14} className="passwords-search-icon" />
+          <label className="hub-dialog-field-label">Username / Email</label>
           <input
             type="text"
-            className="passwords-search-input"
+            value={editUsername}
+            onChange={(e) => setEditUsername(e.target.value)}
+            placeholder="Username or email"
+            autoFocus
+          />
+
+          <label className="hub-dialog-field-label">Password</label>
+          <input
+            type="password"
+            value={editPassword}
+            onChange={(e) => setEditPassword(e.target.value)}
+            placeholder="Leave blank to keep current password"
+            autoComplete="new-password"
+          />
+        </div>
+
+        <div className="hub-dialog-actions">
+          <button type="button" className="hub-dialog-cancel" onClick={() => setEditingCred(null)}>
+            Cancel
+          </button>
+          <button type="button" className="hub-dialog-submit" onClick={() => void handleSaveEdit()}>
+            Save Changes
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null
+
+  return (
+    <div className="notifications-panel passwords-panel" style={anchorStyle} role="region" aria-label="Password Manager">
+      <div className="notifications-header">
+        <div className="notifications-title-wrap">
+          <h3 className="notifications-title">Passwords</h3>
+          <span className="notifications-count-pill">
+            {credentials.length} {credentials.length === 1 ? 'saved' : 'saved'}
+          </span>
+        </div>
+        <div className="notifications-actions">
+          {!user ? (
+            <span className="downloads-status-pill" title="Local machine storage only">
+              Local Only
+            </span>
+          ) : cloudStatus === 'syncing' ? (
+            <span className="downloads-status-pill state-progressing">Syncing...</span>
+          ) : cloudStatus === 'synced' ? (
+            <button
+              type="button"
+              className="notif-action-btn"
+              onClick={() => void runCloudSync(true)}
+              title="Cloud Synced — Click to sync now"
+              aria-label="Synchronize now"
+            >
+              <RefreshCw size={13} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="downloads-status-pill state-failed"
+              onClick={() => void runCloudSync(true)}
+              title={syncError || 'Sync failed. Click to retry.'}
+            >
+              Retry Sync
+            </button>
+          )}
+          <button
+            type="button"
+            className="notif-action-btn"
+            onClick={onClose}
+            title="Close panel"
+            aria-label="Close"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      <div className="panel-subtoolbar">
+        <div className="panel-search-box">
+          <Search size={13} className="passwords-search-icon" />
+          <input
+            type="text"
+            className="panel-search-input"
             placeholder="Search by workspace, account, website, username..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
           {searchQuery && (
             <button
+              type="button"
               className="passwords-search-clear"
               onClick={() => setSearchQuery('')}
               title="Clear search"
               aria-label="Clear search"
             >
-              <X size={13} />
+              <X size={12} />
             </button>
           )}
         </div>
+      </div>
 
-        <button
-          className="passwords-close-btn"
-          onClick={onClose}
-          title="Close Password Manager"
-          aria-label="Close Password Manager"
-        >
-          <X size={18} />
-        </button>
-      </header>
-
-      {/* Main Content Area */}
-      <div className="passwords-body">
+      <div className="notifications-list" role="list">
         {loading ? (
-          <div className="passwords-loading">Loading saved passwords...</div>
+          <div className="notifications-empty">
+            <p>Loading saved passwords...</p>
+          </div>
         ) : loadError ? (
-          <div className="passwords-empty">
-            <div className="passwords-empty-icon" style={{ background: '#fee2e2', color: '#dc2626' }}>
-              <KeyRound size={40} />
+          <div className="notifications-empty">
+            <div className="notifications-empty-icon">
+              <KeyRound size={20} />
             </div>
-            <h3>Failed to load credentials</h3>
+            <h4>Failed to load credentials</h4>
             <p>{loadError}</p>
             <button
-              className="passwords-retry-btn"
+              type="button"
+              className="dialog-secondary passwords-retry-btn"
               onClick={() => {
                 setLoading(true)
                 void loadCredentials()
@@ -574,225 +601,86 @@ export function PasswordManager({ user, workspaces, onClose, showToast }: Passwo
             </button>
           </div>
         ) : credentials.length === 0 ? (
-          <div className="passwords-empty">
-            <div className="passwords-empty-icon">
-              <KeyRound size={40} />
+          <div className="notifications-empty">
+            <div className="notifications-empty-icon">
+              <KeyRound size={20} />
             </div>
-            <h3>No saved passwords</h3>
-            <p>
-              When you log in to websites in Social HUB, your credentials will be automatically
-              captured, securely encrypted with DPAPI locally, and end-to-end encrypted with your master password in the cloud.
-            </p>
+            <h4>No saved passwords</h4>
+            <p>Credentials saved from your connected apps will appear here.</p>
           </div>
         ) : hierarchy.length === 0 ? (
-          <div className="passwords-empty">
-            <div className="passwords-empty-icon">
-              <Search size={36} />
+          <div className="notifications-empty">
+            <div className="notifications-empty-icon">
+              <Search size={20} />
             </div>
-            <h3>No matching credentials</h3>
-            <p>No saved passwords match "{searchQuery}". Try a different keyword.</p>
+            <h4>No matching credentials</h4>
+            <p>No saved passwords match "{searchQuery}".</p>
           </div>
         ) : (
-          <div className="passwords-hierarchy">
-            {hierarchy.map((ws) => (
-              <section key={ws.workspaceId} className="passwords-workspace-card">
-                <div className="passwords-workspace-header">
-                  <div className="passwords-ws-left">
-                    <Layers size={14} className="passwords-ws-icon" />
-                    <span className="passwords-ws-label">Workspace:</span>
-                    <strong className="passwords-ws-name">{ws.workspaceName}</strong>
-                  </div>
-                  <div className="passwords-ws-meta">
-                    <span className="passwords-ws-badge">
-                      {ws.accounts.reduce((sum, a) => sum + a.sites.reduce((s, st) => s + st.items.length, 0), 0)}{' '}
-                      saved
-                    </span>
-                    {(() => {
-                      const wsStatus = workspaceSyncStatuses[ws.workspaceId] || (user ? 'syncing' : 'local')
-                      const err = workspaceSyncErrors[ws.workspaceId]
-                      if (wsStatus === 'synced') {
-                        return (
-                          <span
-                            className="passwords-storage-badge cloud-synced"
-                            title="Credentials synchronized to Firestore"
-                          >
-                            Cloud Synced
-                          </span>
-                        )
-                      }
-                      if (wsStatus === 'syncing') {
-                        return (
-                          <span
-                            className="passwords-storage-badge syncing"
-                            title="Synchronizing credentials with cloud..."
-                          >
-                            Syncing...
-                          </span>
-                        )
-                      }
-                      if (wsStatus === 'failed') {
-                        return (
-                          <span
-                            className="passwords-storage-badge failed"
-                            title={err || 'Cloud synchronization failed for this workspace'}
-                          >
-                            Sync Failed
-                          </span>
-                        )
-                      }
-                      return (
-                        <span
-                          className="passwords-storage-badge local-only"
-                          title="Credentials are saved securely on this machine via Electron safeStorage"
-                        >
-                          Local Only
-                        </span>
-                      )
-                    })()}
-                  </div>
-                </div>
-
-                <div className="passwords-workspace-body">
-                  {ws.accounts.map((acc) => (
-                    <div key={acc.accountId} className="passwords-account-block">
-                      <div className="passwords-account-header">
-                        <span className="passwords-account-dot" />
-                        <span className="passwords-account-title">{acc.accountName}</span>
+          hierarchy.flatMap((ws) =>
+            ws.accounts.flatMap((acc) =>
+              acc.sites.flatMap((site) =>
+                site.items.map((cred) => (
+                  <div key={cred.id} role="listitem" className="downloads-item">
+                    <div className="downloads-item-icon">
+                      <KeyRound size={15} />
+                    </div>
+                    <div className="downloads-item-body">
+                      <div className="downloads-item-title-row">
+                        <strong className="downloads-item-name" title={site.origin}>
+                          {site.origin}
+                        </strong>
+                        <span className="downloads-status-pill">{ws.workspaceName}</span>
                       </div>
-
-                      <div className="passwords-sites-list">
-                        {acc.sites.map((site) => (
-                          <div key={site.origin} className="passwords-site-group">
-                            <div className="passwords-site-header">
-                              <Globe size={13} className="passwords-site-icon" />
-                              <span className="passwords-site-origin" title={site.origin}>
-                                {site.origin}
-                              </span>
-                            </div>
-
-                            <div className="passwords-credentials-list">
-                              {site.items.map((cred) => (
-                                <div key={cred.id} className="passwords-cred-item">
-                                  {/* Username row */}
-                                  <div className="passwords-cred-row">
-                                    <span className="passwords-cred-label">Username</span>
-                                    <div className="passwords-cred-value-wrap">
-                                      <span className="passwords-cred-value">
-                                        {cred.username || <em className="passwords-no-user">No username saved</em>}
-                                      </span>
-                                      {cred.username && (
-                                        <button
-                                          className="passwords-copy-btn"
-                                          onClick={() => void handleCopyUsername(cred)}
-                                          title="Copy username"
-                                          aria-label="Copy username"
-                                        >
-                                          {copiedUsernameId === cred.id ? (
-                                            <Check size={13} className="passwords-copied-icon" />
-                                          ) : (
-                                            <Copy size={13} />
-                                          )}
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Password row */}
-                                  <div className="passwords-cred-row">
-                                    <span className="passwords-cred-label">Password</span>
-                                    <div className="passwords-cred-value-wrap">
-                                      <span className="passwords-cred-password-text" style={{ userSelect: 'none' }}>
-                                        ••••••••••
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  {/* Item Actions */}
-                                  <div className="passwords-cred-actions">
-                                    <button
-                                      className="passwords-edit-btn"
-                                      onClick={() => void handleStartEdit(cred)}
-                                      title="Edit credential"
-                                      aria-label="Edit credential"
-                                    >
-                                      <Pencil size={12} />
-                                      <span>Edit</span>
-                                    </button>
-                                    <button
-                                      className="passwords-delete-btn"
-                                      onClick={() => void handleDelete(cred)}
-                                      title="Delete credential"
-                                      aria-label="Delete credential"
-                                    >
-                                      <Trash2 size={12} />
-                                      <span>Delete</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
+                      <div className="downloads-item-meta">
+                        <span>{cred.username || 'No username'}</span>
+                        <span>•</span>
+                        <span>{acc.accountName}</span>
+                      </div>
+                      <div className="downloads-item-path" style={{ userSelect: 'none' }}>
+                        Password: ••••••••••
                       </div>
                     </div>
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
+                    <div className="downloads-item-actions">
+                      {cred.username && (
+                        <button
+                          type="button"
+                          className="notif-action-btn"
+                          onClick={() => void handleCopyUsername(cred)}
+                          title="Copy username"
+                          aria-label="Copy username"
+                        >
+                          {copiedUsernameId === cred.id ? <Check size={13} /> : <Copy size={13} />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="notif-action-btn"
+                        onClick={() => void handleStartEdit(cred)}
+                        title="Edit credential"
+                        aria-label="Edit credential"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="notif-action-btn danger"
+                        onClick={() => void handleDelete(cred)}
+                        title="Delete credential"
+                        aria-label="Delete credential"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )
+            )
+          )
         )}
       </div>
 
-      {/* Edit Credential Modal Dialog */}
-      {editingCred && (
-        <div className="hub-dialog-backdrop" onClick={() => setEditingCred(null)}>
-          <div className="hub-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Edit Credential">
-            <div className="hub-dialog-header">
-              <h3>Edit Credential</h3>
-              <button
-                className="hub-dialog-close"
-                onClick={() => setEditingCred(null)}
-                title="Cancel"
-                aria-label="Cancel"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="hub-dialog-body">
-              <label className="hub-dialog-field-label">Website Origin</label>
-              <input type="text" value={editingCred.origin} disabled className="hub-dialog-input-disabled" />
-
-              <label className="hub-dialog-field-label">Username / Email</label>
-              <input
-                type="text"
-                value={editUsername}
-                onChange={(e) => setEditUsername(e.target.value)}
-                placeholder="Username or email"
-                autoFocus
-              />
-
-              <label className="hub-dialog-field-label">Password</label>
-              <input
-                type="password"
-                value={editPassword}
-                onChange={(e) => setEditPassword(e.target.value)}
-                placeholder="Leave blank to keep current password"
-                autoComplete="new-password"
-              />
-            </div>
-
-            <div className="hub-dialog-actions">
-              <button type="button" className="hub-dialog-cancel" onClick={() => setEditingCred(null)}>
-                Cancel
-              </button>
-              <button type="button" className="hub-dialog-submit" onClick={() => void handleSaveEdit()}>
-                Save Changes
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {editModal}
     </div>
   )
 }

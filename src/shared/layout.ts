@@ -1,2 +1,4 @@
 export const SIDEBAR_WIDTH = 280
+export const TITLEBAR_HEIGHT = 36
 export const NAV_BAR_HEIGHT = 38
+export const TOP_CHROME_HEIGHT = TITLEBAR_HEIGHT + NAV_BAR_HEIGHT

@@ -11,8 +11,15 @@ import { cancelGoogleAuth, getGoogleIdToken } from './google-oauth'
 
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-function assertSidebar(event: IpcMainInvokeEvent, window: BrowserWindow, devUrl?: string): void {
-  if (event.sender !== window.webContents) throw new Error('Unauthorized IPC sender.')
+function assertSidebar(
+  event: IpcMainInvokeEvent,
+  window: BrowserWindow,
+  devUrl?: string,
+  overlayContents?: Electron.WebContents | null
+): void {
+  const isMain = event.sender === window.webContents
+  const isOverlay = Boolean(overlayContents && !overlayContents.isDestroyed() && event.sender === overlayContents)
+  if (!isMain && !isOverlay) throw new Error('Unauthorized IPC sender.')
   const senderUrl = event.senderFrame?.url ?? ''
   let valid = false
   if (devUrl?.startsWith('file:')) {
@@ -83,21 +90,30 @@ export function registerIpc(
   googleOAuthClientSecret?: string,
   passwordManager?: PasswordManager
 ): void {
-  const guard = (event: IpcMainInvokeEvent) => assertSidebar(event, window, devUrl)
+  const guard = (event: IpcMainInvokeEvent) =>
+    assertSidebar(event, window, devUrl, views.getOverlayWebContents?.())
   const broadcastNotifications = (): void => {
+    const items = accounts.getNotifications()
     if (!window.isDestroyed()) {
-      window.webContents.send('hub:notifications', accounts.getNotifications())
+      window.webContents.send('hub:notifications', items)
     }
+    const overlay = views.getOverlayWebContents?.()
+    if (overlay) overlay.send('hub:notifications', items)
   }
   const broadcastDownloads = (): void => {
+    const items = accounts.getDownloads()
     if (!window.isDestroyed()) {
-      window.webContents.send('hub:downloads', accounts.getDownloads())
+      window.webContents.send('hub:downloads', items)
     }
+    const overlay = views.getOverlayWebContents?.()
+    if (overlay) overlay.send('hub:downloads', items)
   }
   const broadcastPasswordsUpdated = (payload?: { workspaceId?: string; accountId?: string }): void => {
     if (!window.isDestroyed()) {
       window.webContents.send('hub:passwords-updated', payload)
     }
+    const overlay = views.getOverlayWebContents?.()
+    if (overlay) overlay.send('hub:passwords-updated', payload)
   }
   ipcMain.handle('hub:passwords-list', (event) => {
     guard(event)
@@ -643,6 +659,55 @@ export function registerIpc(
     guard(event)
     accounts.clearDownloads()
     broadcastDownloads()
+  })
+  ipcMain.handle('hub:open-floating-overlay', (event, payload: unknown) => {
+    guard(event)
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid overlay payload.')
+    const p = payload as Record<string, unknown>
+    const panel = p.panel
+    if (
+      panel !== 'notifications' &&
+      panel !== 'downloads' &&
+      panel !== 'permissions' &&
+      panel !== 'passwords' &&
+      panel !== 'profile'
+    ) {
+      throw new Error('Invalid overlay panel.')
+    }
+    const b = p.bounds as Record<string, unknown> | undefined
+    if (
+      !b ||
+      typeof b.x !== 'number' ||
+      typeof b.y !== 'number' ||
+      typeof b.width !== 'number' ||
+      typeof b.height !== 'number'
+    ) {
+      throw new Error('Invalid overlay bounds.')
+    }
+    return views.openFloatingOverlay({
+      panel,
+      bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
+      profile: p.profile && typeof p.profile === 'object' ? (p.profile as any) : undefined
+    })
+  })
+  ipcMain.handle('hub:close-floating-overlay', (event) => {
+    guard(event)
+    views.closeFloatingOverlay()
+  })
+  ipcMain.handle('hub:resize-floating-overlay', (event, size: unknown) => {
+    guard(event)
+    if (!size || typeof size !== 'object') return
+    const s = size as Record<string, unknown>
+    views.resizeFloatingOverlay({
+      width: typeof s.width === 'number' ? s.width : undefined,
+      height: typeof s.height === 'number' ? s.height : undefined
+    })
+  })
+  ipcMain.handle('hub:request-main-dialog', (event, kind: unknown) => {
+    guard(event)
+    if (kind !== 'confirm-logout') throw new Error('Invalid dialog request.')
+    views.closeFloatingOverlay()
+    if (!window.isDestroyed()) window.webContents.send('hub:open-main-dialog', kind)
   })
   ipcMain.on('hub:set-sidebar-overlay', (event, active: unknown) => {
     if (event.sender !== window.webContents) {

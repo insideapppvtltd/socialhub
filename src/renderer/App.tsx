@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import hubLogo from '../assets/icon_wh_small.png'
 import {
   ArrowLeft,
@@ -6,31 +6,24 @@ import {
   ArrowUpDown,
   Bell,
   BellOff,
-  Camera,
   Check,
   CheckCheck,
   ChevronDown,
-  CircleHelp,
-  Clipboard,
   Download,
   KeyRound,
   Layers,
   Link,
   Loader2,
   LogOut,
-  MapPin,
   Menu,
   MessageSquare,
-  Mic,
   Monitor,
   Moon,
   Pencil,
   PhoneCall,
   Plus,
   RefreshCw,
-  RotateCcw,
   Settings2,
-  Shield,
   ShieldCheck,
   Sun,
   Trash2,
@@ -42,7 +35,7 @@ import {
   X
 } from 'lucide-react'
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth'
-import type { Account, AccountNavigationState, AccountPermissions, HubDownloadItem, HubNotificationItem, HubState, PermissionState, Preferences, ThemeMode, Workspace } from '../main/types'
+import type { Account, AccountNavigationState, HubDownloadItem, HubNotificationItem, HubState, Preferences, ThemeMode, Workspace } from '../main/types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from '../main/types'
 import { DownloadsCenter } from './DownloadsCenter'
 import { APP_CATALOG, CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
@@ -74,22 +67,19 @@ import {
 import { doc, getDoc } from 'firebase/firestore'
 import { WelcomeScreen } from './WelcomeScreen'
 import { PasswordManager } from './PasswordManager'
+import { PermissionsPanel } from './PermissionsPanel'
 import { isAndroidRuntime } from './platform/hub-bridge'
 
 type AccountMenu = { id: string; x: number; y: number } | null
 type EditorDialog =
   | { kind: 'add' }
-  | { kind: 'rename'; account: Account }
   | { kind: 'edit'; account: Account }
   | { kind: 'confirm-remove'; account: Account }
-  | { kind: 'confirm-cache'; account: Account }
   | { kind: 'confirm-logout' }
   | { kind: 'add-workspace' }
   | { kind: 'rename-workspace'; workspace: Workspace }
   | { kind: 'delete-workspace'; workspace: Workspace }
   | { kind: 'collaborators'; workspace: Workspace }
-  | { kind: 'permissions'; account: Account }
-  | { kind: 'global-permissions' }
   | null
 
 const initialState: HubState = {
@@ -130,6 +120,12 @@ export default function App() {
   const [downloads, setDownloads] = useState<HubDownloadItem[]>([])
   const [downloadsOpen, setDownloadsOpen] = useState(false)
   const [passwordsOpen, setPasswordsOpen] = useState(false)
+  const [permissionsOpen, setPermissionsOpen] = useState(false)
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const notifBtnRef = useRef<HTMLButtonElement | null>(null)
+  const downloadsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const permissionsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const profileBtnRef = useRef<HTMLButtonElement | null>(null)
   const [activeCallCount, setActiveCallCount] = useState(0)
   const [menu, setMenu] = useState<AccountMenu>(null)
   const [dialog, setDialog] = useState<EditorDialog>(null)
@@ -207,37 +203,26 @@ export default function App() {
 
   const submitAccount = useCallback(async (name: string, appId?: string, url?: string, workspaceId?: string) => {
     try {
-      if (dialog?.kind === 'rename') {
-        const updated = await window.socialHub.renameAccount(dialog.account.id, name)
-        if (firebaseUser) {
-          void syncAccountUpdate(firebaseUser, updated.workspaceId, {
-            id: updated.id,
-            name: updated.name,
-            url: updated.url
-          })
-        }
-      } else {
-        if (!appId) throw new Error('Select an app or website.')
-        const targetWsId = workspaceId || state.activeWorkspaceId || state.workspaces[0]?.id
-        if (!targetWsId) throw new Error('Create a workspace before adding an app.')
-        const added = await window.socialHub.addAccount({ name, appId, url, workspaceId: targetWsId })
-        if (firebaseUser) {
-          void syncAccountAddition(firebaseUser, added.workspaceId, {
-            id: added.id,
-            name: added.name,
-            url: added.url
-          }).then((res) => {
-            if (res) {
-              void window.socialHub.markAccountSynced(added.id)
-            }
-          })
-        }
+      if (!appId) throw new Error('Select an app or website.')
+      const targetWsId = workspaceId || state.activeWorkspaceId || state.workspaces[0]?.id
+      if (!targetWsId) throw new Error('Create a workspace before adding an app.')
+      const added = await window.socialHub.addAccount({ name, appId, url, workspaceId: targetWsId })
+      if (firebaseUser) {
+        void syncAccountAddition(firebaseUser, added.workspaceId, {
+          id: added.id,
+          name: added.name,
+          url: added.url
+        }).then((res) => {
+          if (res) {
+            void window.socialHub.markAccountSynced(added.id)
+          }
+        })
       }
       setDialog(null)
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not add app.')
     }
-  }, [dialog, firebaseUser, state.activeWorkspaceId, state.workspaces, showToast])
+  }, [firebaseUser, state.activeWorkspaceId, state.workspaces, showToast])
 
   const submitEditAccount = useCallback(async (accountId: string, name: string, url: string) => {
     try {
@@ -347,9 +332,31 @@ export default function App() {
       if (!target.closest('.context-menu, .account-row')) setMenu(null)
       if (!target.closest('.workspace-dropdown-container')) setWorkspaceMenuOpen(false)
       if (!target.closest('.account-sort-container')) setSortMenuOpen(false)
-      if (!target.closest('.notifications-panel:not(.downloads-panel), .notifications-nav-btn')) setNotificationsOpen(false)
+      if (!target.closest('.notifications-panel:not(.downloads-panel):not(.passwords-panel):not(.permissions-panel):not(.profile-menu), .notifications-nav-btn')) setNotificationsOpen(false)
       if (!target.closest('.downloads-panel, .downloads-nav-btn')) setDownloadsOpen(false)
+      if (!target.closest('.passwords-panel, .passwords-nav-btn, .hub-dialog-backdrop, .profile-menu')) setPasswordsOpen(false)
+      if (!target.closest('.permissions-panel, .permissions-nav-btn')) setPermissionsOpen(false)
+      if (!target.closest('.profile-menu, .profile-nav-btn')) setProfileMenuOpen(false)
     }
+    const offOverlayClosed = window.socialHub.onOverlayClosed?.(() => {
+      setNotificationsOpen(false)
+      setDownloadsOpen(false)
+      setPasswordsOpen(false)
+      setPermissionsOpen(false)
+      setProfileMenuOpen(false)
+      setTrayMenuOpen(false)
+    })
+    const offOpenMainDialog = window.socialHub.onOpenMainDialog?.((kind) => {
+      if (kind === 'confirm-logout') {
+        setNotificationsOpen(false)
+        setDownloadsOpen(false)
+        setPasswordsOpen(false)
+        setPermissionsOpen(false)
+        setProfileMenuOpen(false)
+        setTrayMenuOpen(false)
+        setDialog({ kind: 'confirm-logout' })
+      }
+    })
     document.addEventListener('pointerdown', closeMenusOutside)
     return () => {
       active = false
@@ -359,6 +366,8 @@ export default function App() {
       offCallStatus?.()
       offShortcut()
       offNavState?.()
+      offOverlayClosed?.()
+      offOpenMainDialog?.()
       document.removeEventListener('pointerdown', closeMenusOutside)
       if (toastTimeout.current) clearTimeout(toastTimeout.current)
       if (copyLinkTimeout.current) clearTimeout(copyLinkTimeout.current)
@@ -478,6 +487,8 @@ export default function App() {
         setWorkspaceMenuOpen(false)
         setMobileSidebarOpen(false)
         setPasswordsOpen(false)
+    setPermissionsOpen(false)
+    setProfileMenuOpen(false)
         setNotificationsOpen(false)
         await window.socialHub.activateWorkspace(workspaceId)
         if (firebaseUser) {
@@ -592,12 +603,116 @@ export default function App() {
     }
   }, [showToast, syncFirebaseData])
 
+  const anyFloatingOverlayOpen =
+    notificationsOpen || downloadsOpen || passwordsOpen || permissionsOpen || profileMenuOpen
+
+  const computeToolbarAnchorStyle = useCallback((btn: HTMLButtonElement | null): CSSProperties => {
+    if (!btn || typeof window === 'undefined') {
+      return { top: 44, right: 10, left: 'auto', bottom: 'auto' }
+    }
+    const rect = btn.getBoundingClientRect()
+    const top = Math.round(rect.bottom + 6)
+    const right = Math.max(10, Math.round(window.innerWidth - rect.right))
+    const maxHeight = Math.max(200, window.innerHeight - top - 14)
+    return {
+      top,
+      right,
+      left: 'auto',
+      bottom: 'auto',
+      maxHeight
+    }
+  }, [])
+
+  const closeAllFloatingPanels = useCallback(() => {
+    setNotificationsOpen(false)
+    setDownloadsOpen(false)
+    setPasswordsOpen(false)
+    setPermissionsOpen(false)
+    setProfileMenuOpen(false)
+    setTrayMenuOpen(false)
+  }, [])
+
+  const toggleFloatingPanel = useCallback(
+    async (panel: 'notifications' | 'downloads' | 'passwords' | 'permissions' | 'profile') => {
+      const isCurrentlyOpen =
+        (panel === 'notifications' && notificationsOpen) ||
+        (panel === 'downloads' && downloadsOpen) ||
+        (panel === 'passwords' && passwordsOpen) ||
+        (panel === 'permissions' && permissionsOpen) ||
+        (panel === 'profile' && profileMenuOpen)
+
+      if (isCurrentlyOpen) {
+        closeAllFloatingPanels()
+        await window.socialHub.closeFloatingOverlay?.()
+        return
+      }
+
+      if (window.socialHub.openFloatingOverlay) {
+        const anchorBtn =
+          panel === 'notifications'
+            ? notifBtnRef.current
+            : panel === 'downloads'
+              ? downloadsBtnRef.current
+              : panel === 'permissions'
+                ? permissionsBtnRef.current
+                : profileBtnRef.current
+        const sizeByPanel = {
+          notifications: { width: 360, height: 460 },
+          downloads: { width: 400, height: 460 },
+          permissions: { width: 400, height: 490 },
+          passwords: { width: 400, height: 480 },
+          profile: { width: 310, height: 320 }
+        }[panel]
+        const rect = anchorBtn?.getBoundingClientRect()
+        const bounds = {
+          x: rect ? Math.round(rect.right - sizeByPanel.width) : 400,
+          y: rect ? Math.round(rect.bottom + 6) : 44,
+          width: sizeByPanel.width,
+          height: sizeByPanel.height
+        }
+        const opened = await window.socialHub.openFloatingOverlay({
+          panel,
+          bounds,
+          profile: firebaseUser
+            ? {
+                displayName: firebaseUser.displayName,
+                email: firebaseUser.email,
+                photoURL: firebaseUser.photoURL,
+                uid: firebaseUser.uid,
+                isAnonymous: firebaseUser.isAnonymous
+              }
+            : undefined
+        })
+        if (!opened) {
+          closeAllFloatingPanels()
+          return
+        }
+      }
+
+      setNotificationsOpen(panel === 'notifications')
+      setDownloadsOpen(panel === 'downloads')
+      setPasswordsOpen(panel === 'passwords')
+      setPermissionsOpen(panel === 'permissions')
+      setProfileMenuOpen(panel === 'profile')
+      if (panel !== 'profile') setTrayMenuOpen(false)
+    },
+    [
+      closeAllFloatingPanels,
+      downloadsOpen,
+      firebaseUser,
+      notificationsOpen,
+      passwordsOpen,
+      permissionsOpen,
+      profileMenuOpen
+    ]
+  )
+
   useEffect(() => {
     window.socialHub.setSidebarOverlay(
-      Boolean(!firebaseUser || state.workspaces.length === 0 || dialog || menu || workspaceMenuOpen || notificationsOpen || downloadsOpen || passwordsOpen)
+      Boolean(!firebaseUser || state.workspaces.length === 0 || dialog || menu || workspaceMenuOpen)
     )
     return () => window.socialHub.setSidebarOverlay(false)
-  }, [firebaseUser, state.workspaces.length, dialog, menu, workspaceMenuOpen, notificationsOpen, downloadsOpen, passwordsOpen])
+  }, [firebaseUser, state.workspaces.length, dialog, menu, workspaceMenuOpen])
 
   const hasWorkspaces = state.workspaces.length > 0
   const activeWorkspace = hasWorkspaces
@@ -653,6 +768,8 @@ export default function App() {
   const handleSelectAccount = useCallback((accountId: string) => {
     setMobileSidebarOpen(false)
     setPasswordsOpen(false)
+    setPermissionsOpen(false)
+    setProfileMenuOpen(false)
     setNotificationsOpen(false)
     void window.socialHub.activateAccount(accountId).catch((error: unknown) => {
       showToast(error instanceof Error ? error.message : 'Could not switch accounts.')
@@ -666,6 +783,8 @@ export default function App() {
       }
       setNotificationsOpen(false)
       setPasswordsOpen(false)
+    setPermissionsOpen(false)
+    setProfileMenuOpen(false)
       const targetAccount = state.accounts.find((a) => a.id === notif.accountId)
       if (!targetAccount) {
         showToast('Account no longer exists.')
@@ -831,6 +950,35 @@ export default function App() {
 
   return (
     <main className="hub-shell">
+      {!isAndroid && (
+        <header className="app-titlebar">
+          <div className="app-titlebar-left">
+            <img className="app-titlebar-icon" src={hubLogo} alt="" />
+            <span className="app-titlebar-title">Social Hub</span>
+          </div>
+          <div className="app-titlebar-right">
+            <button
+              ref={profileBtnRef}
+              type="button"
+              className={`app-profile-btn profile-nav-btn ${profileMenuOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('profile')}
+              title={firebaseUser.displayName || firebaseUser.email || 'Profile & Settings'}
+              aria-label="Social HUB Profile and settings"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+            >
+              {firebaseUser.photoURL ? (
+                <img src={firebaseUser.photoURL} alt="" className="toolbar-profile-avatar" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="toolbar-profile-fallback">
+                  <UserIcon size={13} />
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
+      )}
+
       <header className="mobile-top-bar">
         <button
           type="button"
@@ -859,7 +1007,7 @@ export default function App() {
           <img className="brand-logo" src={hubLogo} alt="" />
           <div className="brand-copy">
             <strong>Social Hub</strong>
-            <span>All your accounts, together</span>
+            <span>All your apps, together</span>
           </div>
         </header>
 
@@ -977,7 +1125,7 @@ export default function App() {
 
         <section className="account-section" aria-label="Workspace apps">
           <div className="section-heading">
-            <span>{activeWorkspace ? `${activeWorkspace.name.toUpperCase()} APPS` : 'YOUR APPS'}</span>
+            <span>Apps</span>
             {hasWorkspaces && (
               <div className="section-heading-actions">
                 {activeWorkspace && isActiveWorkspaceOwner && firebaseUser && (
@@ -1093,223 +1241,16 @@ export default function App() {
             <p>Each app has its own secure browser session.</p>
           </div>
         </section>
-
-        <footer className="sidebar-footer">
-          <button
-            className={`dnd-toggle ${state.preferences.doNotDisturb ? 'enabled' : ''}`}
-            onClick={() => void setPreference('doNotDisturb', !state.preferences.doNotDisturb)}
-          >
-            {state.preferences.doNotDisturb ? <BellOff size={16} /> : <Bell size={16} />}
-            <span>Do Not Disturb</span>
-            <span className={`switch ${state.preferences.doNotDisturb ? 'on' : ''}`} />
-          </button>
-          <button
-            className={`sidebar-nav-item notifications-nav-btn ${notificationsOpen ? 'active' : ''}`}
-            onClick={() => {
-              setPasswordsOpen(false)
-              setDownloadsOpen(false)
-              setNotificationsOpen((open) => !open)
-            }}
-            aria-haspopup="dialog"
-            aria-expanded={notificationsOpen}
-          >
-            <span className="nav-item-left">
-              <Bell size={15} />
-              <span>Notifications</span>
-              {activeCallCount > 0 && (
-                <span
-                  className="sidebar-call-indicator"
-                  title="Incoming call in progress"
-                  aria-label="Incoming call in progress"
-                >
-                  <PhoneCall size={12} className="sidebar-call-icon" />
-                </span>
-              )}
-            </span>
-            {unreadNotificationsCount > 0 && (
-              <span className="nav-item-badge notifications-unread-badge">
-                {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
-              </span>
-            )}
-          </button>
-          <button
-            className={`sidebar-nav-item notifications-nav-btn downloads-nav-btn ${downloadsOpen ? 'active' : ''}`}
-            onClick={() => {
-              setPasswordsOpen(false)
-              setNotificationsOpen(false)
-              setDownloadsOpen((open) => !open)
-            }}
-            aria-haspopup="dialog"
-            aria-expanded={downloadsOpen}
-          >
-            <span className="nav-item-left">
-              <Download size={15} />
-              <span>Downloads</span>
-            </span>
-            {downloads.length > 0 && (
-              <span className="nav-item-badge downloads-count-badge">
-                {downloads.length > 99 ? '99+' : downloads.length}
-              </span>
-            )}
-          </button>
-          <button
-            className={`sidebar-nav-item passwords-nav-btn ${passwordsOpen ? 'active' : ''}`}
-            onClick={() => {
-              setNotificationsOpen(false)
-              setDownloadsOpen(false)
-              setPasswordsOpen((open) => !open)
-            }}
-            aria-haspopup="dialog"
-            aria-expanded={passwordsOpen}
-          >
-            <span className="nav-item-left">
-              <KeyRound size={15} />
-              <span>Passwords</span>
-            </span>
-          </button>
-          <button
-            className="sidebar-nav-item permissions-nav-btn"
-            onClick={() => setDialog({ kind: 'global-permissions' })}
-          >
-            <span className="nav-item-left">
-              <ShieldCheck size={15} />
-              <span>Permissions</span>
-            </span>
-            <span className="nav-item-badge">Defaults</span>
-          </button>
-          <div className="footer-row">
-            <span><Settings2 size={15} /> Preferences</span>
-            <div className="tray-setting">
-              <button
-                className="small-select"
-                aria-haspopup="menu"
-                aria-expanded={trayMenuOpen}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  setTrayMenuOpen((open) => !open)
-                }}
-              >
-                Close to tray <ChevronDown size={13} />
-              </button>
-              {trayMenuOpen && (
-                <div className="tray-menu" role="menu" onClick={(event) => event.stopPropagation()}>
-                  <button
-                    role="menuitemradio"
-                    aria-checked={state.preferences.minimizeToTray}
-                    onClick={() => {
-                      void setPreference('minimizeToTray', true)
-                      setTrayMenuOpen(false)
-                    }}
-                  >
-                    Minimize to tray
-                    {state.preferences.minimizeToTray && <Check size={13} />}
-                  </button>
-                  <button
-                    role="menuitemradio"
-                    aria-checked={!state.preferences.minimizeToTray}
-                    onClick={() => {
-                      void setPreference('minimizeToTray', false)
-                      setTrayMenuOpen(false)
-                    }}
-                  >
-                    Quit when closing
-                    {!state.preferences.minimizeToTray && <Check size={13} />}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="preferences-appearance-row" role="region" aria-label="Appearance settings">
-            <span className="appearance-label">Appearance</span>
-            <div className="theme-toggle-group" role="radiogroup" aria-label="Theme selection">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={state.preferences.theme === 'system'}
-                className={`theme-btn ${state.preferences.theme === 'system' ? 'selected' : ''}`}
-                onClick={() => void setPreference('theme', 'system')}
-                title="System theme"
-              >
-                <Monitor size={12} />
-                <span>System</span>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={state.preferences.theme === 'light'}
-                className={`theme-btn ${state.preferences.theme === 'light' ? 'selected' : ''}`}
-                onClick={() => void setPreference('theme', 'light')}
-                title="Light theme"
-              >
-                <Sun size={12} />
-                <span>Light</span>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={state.preferences.theme === 'dark'}
-                className={`theme-btn ${state.preferences.theme === 'dark' ? 'selected' : ''}`}
-                onClick={() => void setPreference('theme', 'dark')}
-                title="Dark theme"
-              >
-                <Moon size={12} />
-                <span>Dark</span>
-              </button>
-            </div>
-          </div>
-          {/* User Profile & Logout */}
-          <div className="user-profile-row">
-            <div
-              className="user-profile-info"
-              title={firebaseUser.email || `Anonymous User (UID: ${firebaseUser.uid})`}
-            >
-              <div className="user-profile-avatar">
-                {firebaseUser.photoURL ? (
-                  <img src={firebaseUser.photoURL} alt="" className="user-profile-img" referrerPolicy="no-referrer" />
-                ) : (
-                  <UserIcon size={13} />
-                )}
-              </div>
-              <div className="user-profile-text">
-                <span className="user-profile-name">
-                  {firebaseUser.displayName ||
-                    (firebaseUser.isAnonymous ? 'Anonymous' : firebaseUser.email?.split('@')[0] || 'User')}
-                </span>
-                <span className="user-profile-sub">
-                  {firebaseUser.isAnonymous ? `UID: ${firebaseUser.uid.slice(0, 8)}...` : firebaseUser.email}
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="logout-button"
-              title="Log out of Social HUB"
-              aria-label="Log out of Social HUB"
-              onClick={() => setDialog({ kind: 'confirm-logout' })}
-            >
-              <LogOut size={13} />
-              <span>Logout</span>
-            </button>
-          </div>
-          <button className="startup-row" onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}>
-            <span><Volume2 size={15} /> Launch at startup</span>
-            <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
-          </button>
-          <div className="bottom-note">
-            <span>Every app runs in its own isolated session.</span>
-            <CircleHelp size={14} aria-label="Help" />
-          </div>
-        </footer>
       </aside>
 
-      {hasWorkspaces && activeAccount && activeNavState?.hasTemporaryView && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
+      {hasWorkspaces && (
         <div className="browser-nav-bar" role="toolbar" aria-label="Account navigation controls">
           <div className="browser-nav-actions">
             <button
               type="button"
               className="browser-nav-btn"
-              onClick={() => void window.socialHub.navBack(activeAccount.id)}
-              disabled={!activeNavState?.canGoBack}
+              onClick={() => activeAccount && void window.socialHub.navBack(activeAccount.id)}
+              disabled={!activeAccount || !activeNavState?.canGoBack}
               title="Back"
               aria-label="Back"
             >
@@ -1318,8 +1259,8 @@ export default function App() {
             <button
               type="button"
               className="browser-nav-btn"
-              onClick={() => void window.socialHub.navForward(activeAccount.id)}
-              disabled={!activeNavState?.canGoForward}
+              onClick={() => activeAccount && void window.socialHub.navForward(activeAccount.id)}
+              disabled={!activeAccount || !activeNavState?.canGoForward}
               title="Forward"
               aria-label="Forward"
             >
@@ -1328,7 +1269,9 @@ export default function App() {
             <button
               type="button"
               className="browser-nav-btn"
+              disabled={!activeAccount}
               onClick={() => {
+                if (!activeAccount) return
                 if (activeNavState?.isLoading) {
                   void window.socialHub.navStop(activeAccount.id)
                 } else {
@@ -1347,12 +1290,13 @@ export default function App() {
           <div className="browser-nav-right">
             <button
               type="button"
-              className={`browser-nav-copy-btn ${copiedLinkAccountId === activeAccount.id ? 'copied' : ''}`}
-              onClick={() => void handleCopyAccountLink(activeAccount.id)}
-              title={copiedLinkAccountId === activeAccount.id ? 'Copied!' : 'Copy current link'}
+              className={`browser-nav-copy-btn ${activeAccount && copiedLinkAccountId === activeAccount.id ? 'copied' : ''}`}
+              disabled={!activeAccount}
+              onClick={() => activeAccount && void handleCopyAccountLink(activeAccount.id)}
+              title={activeAccount && copiedLinkAccountId === activeAccount.id ? 'Copied!' : 'Copy current link'}
               aria-label="Copy current link"
             >
-              {copiedLinkAccountId === activeAccount.id ? (
+              {activeAccount && copiedLinkAccountId === activeAccount.id ? (
                 <>
                   <Check size={13} />
                   <span className="browser-nav-copied-label">Copied</span>
@@ -1361,12 +1305,72 @@ export default function App() {
                 <Link size={14} />
               )}
             </button>
+            <button
+              ref={downloadsBtnRef}
+              type="button"
+              className={`browser-nav-copy-btn toolbar-nav-btn downloads-nav-btn ${downloadsOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('downloads')}
+              title="Downloads"
+              aria-label="Downloads"
+              aria-haspopup="dialog"
+              aria-expanded={downloadsOpen}
+            >
+              <Download size={14} />
+              {downloads.length > 0 && (
+                <span className="toolbar-nav-badge downloads-count-badge">
+                  {downloads.length > 99 ? '99+' : downloads.length}
+                </span>
+              )}
+            </button>
+            <button
+              ref={permissionsBtnRef}
+              type="button"
+              className={`browser-nav-copy-btn toolbar-nav-btn permissions-nav-btn ${permissionsOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('permissions')}
+              title="Permissions"
+              aria-label="Permissions"
+              aria-haspopup="dialog"
+              aria-expanded={permissionsOpen}
+            >
+              <ShieldCheck size={14} />
+            </button>
+            <button
+              ref={notifBtnRef}
+              type="button"
+              className={`browser-nav-copy-btn toolbar-nav-btn notifications-nav-btn ${notificationsOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('notifications')}
+              title="Notifications"
+              aria-label="Notifications"
+              aria-haspopup="dialog"
+              aria-expanded={notificationsOpen}
+            >
+              <Bell size={14} />
+              {activeCallCount > 0 && (
+                <span
+                  className="sidebar-call-indicator"
+                  title="Incoming call in progress"
+                  aria-label="Incoming call in progress"
+                >
+                  <PhoneCall size={12} className="sidebar-call-icon" />
+                </span>
+              )}
+              {unreadNotificationsCount > 0 && (
+                <span className="toolbar-nav-badge notifications-unread-badge">
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       )}
 
-      {notificationsOpen && (
-        <div className="notifications-panel" role="region" aria-label="Notifications Center">
+      {!window.socialHub.openFloatingOverlay && notificationsOpen && (
+        <div
+          className="notifications-panel"
+          style={computeToolbarAnchorStyle(notifBtnRef.current)}
+          role="region"
+          aria-label="Notifications Center"
+        >
           <div className="notifications-header">
             <div className="notifications-title-wrap">
               <h3 className="notifications-title">Notifications</h3>
@@ -1477,7 +1481,7 @@ export default function App() {
         </div>
       )}
 
-      {isAndroid && hasWorkspaces && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
+      {isAndroid && hasWorkspaces && !anyFloatingOverlayOpen && (
         <section className="android-account-placeholder" aria-label="Android Account Browser Placeholder">
           <div className="android-placeholder-card">
             <div className="android-placeholder-badge">Android Phase 1 Foundation</div>
@@ -1500,7 +1504,7 @@ export default function App() {
         </section>
       )}
 
-      {!hasWorkspaces && !notificationsOpen && !downloadsOpen && !passwordsOpen && (
+      {!hasWorkspaces && !anyFloatingOverlayOpen && (
         <div className="workspace-hero-empty" role="region" aria-label="No workspaces created">
           <div className="workspace-hero-card">
             <div className="workspace-hero-icon">
@@ -1524,9 +1528,10 @@ export default function App() {
         </div>
       )}
 
-      {downloadsOpen && (
+      {!window.socialHub.openFloatingOverlay && downloadsOpen && (
         <DownloadsCenter
           downloads={downloads}
+          anchorStyle={computeToolbarAnchorStyle(downloadsBtnRef.current)}
           onOpen={(id) => void handleOpenDownload(id)}
           onShowInFolder={(id) => void handleShowDownloadInFolder(id)}
           onRemove={(id) => void handleRemoveDownload(id)}
@@ -1535,13 +1540,199 @@ export default function App() {
         />
       )}
 
-      {passwordsOpen && (
+      {!window.socialHub.openFloatingOverlay && passwordsOpen && (
         <PasswordManager
           user={firebaseUser}
           workspaces={state.workspaces}
+          anchorStyle={computeToolbarAnchorStyle(profileBtnRef.current)}
           onClose={() => setPasswordsOpen(false)}
           showToast={showToast}
         />
+      )}
+
+      {!window.socialHub.openFloatingOverlay && permissionsOpen && (
+        <PermissionsPanel
+          globalDefaults={state.globalDefaultPermissions}
+          anchorStyle={computeToolbarAnchorStyle(permissionsBtnRef.current)}
+          onSave={async (permissions) => {
+            await window.socialHub.updateGlobalDefaultPermissions(permissions)
+            showToast('Default permissions updated.')
+          }}
+          onResetDefaults={async () => {
+            const reset = await window.socialHub.resetGlobalDefaultPermissions()
+            showToast('Default permissions reset to initial values.')
+            return reset
+          }}
+          onClose={() => setPermissionsOpen(false)}
+        />
+      )}
+
+      {!window.socialHub.openFloatingOverlay && profileMenuOpen && (
+        <div
+          className="notifications-panel profile-menu"
+          style={computeToolbarAnchorStyle(profileBtnRef.current)}
+          role="menu"
+          aria-label="Profile and settings"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="profile-menu-section">
+            <div className="user-profile-row">
+              <div
+                className="user-profile-info"
+                title={firebaseUser.email || `Anonymous User (UID: ${firebaseUser.uid})`}
+              >
+                <div className="user-profile-avatar">
+                  {firebaseUser.photoURL ? (
+                    <img src={firebaseUser.photoURL} alt="" className="user-profile-img" referrerPolicy="no-referrer" />
+                  ) : (
+                    <UserIcon size={13} />
+                  )}
+                </div>
+                <div className="user-profile-text">
+                  <span className="user-profile-name">
+                    {firebaseUser.displayName ||
+                      (firebaseUser.isAnonymous ? 'Anonymous' : firebaseUser.email?.split('@')[0] || 'User')}
+                  </span>
+                  <span className="user-profile-sub">
+                    {firebaseUser.isAnonymous ? `UID: ${firebaseUser.uid.slice(0, 8)}...` : firebaseUser.email}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="logout-button"
+                title="Log out of Social HUB"
+                aria-label="Log out of Social HUB"
+                onClick={() => {
+                  setProfileMenuOpen(false)
+                  setDialog({ kind: 'confirm-logout' })
+                }}
+              >
+                <LogOut size={13} />
+                <span>Logout</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="profile-menu-section">
+            <button
+              type="button"
+              className={`sidebar-nav-item passwords-nav-btn ${passwordsOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('passwords')}
+              aria-haspopup="dialog"
+              aria-expanded={passwordsOpen}
+            >
+              <span className="nav-item-left">
+                <KeyRound size={15} />
+                <span>Passwords</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`dnd-toggle ${state.preferences.doNotDisturb ? 'enabled' : ''}`}
+              onClick={() => void setPreference('doNotDisturb', !state.preferences.doNotDisturb)}
+            >
+              {state.preferences.doNotDisturb ? <BellOff size={16} /> : <Bell size={16} />}
+              <span>Do Not Disturb</span>
+              <span className={`switch ${state.preferences.doNotDisturb ? 'on' : ''}`} />
+            </button>
+
+            <div className="footer-row">
+              <span><Settings2 size={15} /> Preferences</span>
+              <div className="tray-setting">
+                <button
+                  type="button"
+                  className="small-select"
+                  aria-haspopup="menu"
+                  aria-expanded={trayMenuOpen}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setTrayMenuOpen((open) => !open)
+                  }}
+                >
+                  Close to tray <ChevronDown size={13} />
+                </button>
+                {trayMenuOpen && (
+                  <div className="tray-menu" role="menu" onClick={(event) => event.stopPropagation()}>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={state.preferences.minimizeToTray}
+                      onClick={() => {
+                        void setPreference('minimizeToTray', true)
+                        setTrayMenuOpen(false)
+                      }}
+                    >
+                      Minimize to tray
+                      {state.preferences.minimizeToTray && <Check size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={!state.preferences.minimizeToTray}
+                      onClick={() => {
+                        void setPreference('minimizeToTray', false)
+                        setTrayMenuOpen(false)
+                      }}
+                    >
+                      Quit when closing
+                      {!state.preferences.minimizeToTray && <Check size={13} />}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="preferences-appearance-row" role="region" aria-label="Appearance settings">
+              <span className="appearance-label">Appearance</span>
+              <div className="theme-toggle-group" role="radiogroup" aria-label="Theme selection">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={state.preferences.theme === 'system'}
+                  className={`theme-btn ${state.preferences.theme === 'system' ? 'selected' : ''}`}
+                  onClick={() => void setPreference('theme', 'system')}
+                  title="System theme"
+                >
+                  <Monitor size={12} />
+                  <span>System</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={state.preferences.theme === 'light'}
+                  className={`theme-btn ${state.preferences.theme === 'light' ? 'selected' : ''}`}
+                  onClick={() => void setPreference('theme', 'light')}
+                  title="Light theme"
+                >
+                  <Sun size={12} />
+                  <span>Light</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={state.preferences.theme === 'dark'}
+                  className={`theme-btn ${state.preferences.theme === 'dark' ? 'selected' : ''}`}
+                  onClick={() => void setPreference('theme', 'dark')}
+                  title="Dark theme"
+                >
+                  <Moon size={12} />
+                  <span>Dark</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="startup-row"
+              onClick={() => void setPreference('launchAtStartup', !state.preferences.launchAtStartup)}
+            >
+              <span><Volume2 size={15} /> Launch at startup</span>
+              <span className={`switch ${state.preferences.launchAtStartup ? 'on' : ''}`} />
+            </button>
+          </div>
+        </div>
       )}
 
       {menu && (
@@ -1554,20 +1745,8 @@ export default function App() {
             setMenu(null)
             setDialog({ kind: 'edit', account })
           }}
-          onRename={(account) => {
-            setMenu(null)
-            setDialog({ kind: 'rename', account })
-          }}
           onMute={(account) => void invoke(() => window.socialHub.setMuted(account.id, !account.muted))}
           onReload={(account) => void invoke(() => window.socialHub.reloadAccount(account.id))}
-          onClearCache={(account) => {
-            setMenu(null)
-            setDialog({ kind: 'confirm-cache', account })
-          }}
-          onPermissions={(account) => {
-            setMenu(null)
-            setDialog({ kind: 'permissions', account })
-          }}
           onRemove={(account) => {
             setMenu(null)
             setDialog({ kind: 'confirm-remove', account })
@@ -1591,23 +1770,6 @@ export default function App() {
           onSubmitEditAccount={(accountId, name, url) => void submitEditAccount(accountId, name, url)}
           onSubmitAddWorkspace={(name) => void submitAddWorkspace(name)}
           onSubmitRenameWorkspace={(id, name) => void submitRenameWorkspace(id, name)}
-          onSubmitPermissions={async (permissions) => {
-            if (dialog.kind !== 'permissions') return
-            await window.socialHub.setAccountPermissions(dialog.account.id, permissions)
-            showToast(`Permissions updated for ${dialog.account.name}.`)
-            setDialog(null)
-          }}
-          globalDefaults={state.globalDefaultPermissions}
-          onSubmitGlobalPermissions={async (permissions) => {
-            await window.socialHub.updateGlobalDefaultPermissions(permissions)
-            showToast('Default permissions updated.')
-            setDialog(null)
-          }}
-          onResetGlobalPermissions={async () => {
-            const reset = await window.socialHub.resetGlobalDefaultPermissions()
-            showToast('Default permissions reset to initial values.')
-            return reset
-          }}
           onConfirm={() => {
             if (dialog.kind === 'confirm-remove') {
               const target = dialog.account
@@ -1617,9 +1779,6 @@ export default function App() {
                   void syncAccountRemoval(firebaseUser, target.workspaceId, target.id)
                 }
               }, 'App removed.')
-              setDialog(null)
-            } else if (dialog.kind === 'confirm-cache') {
-              void invoke(() => window.socialHub.clearCache(dialog.account.id), 'Cache cleared.')
               setDialog(null)
             } else if (dialog.kind === 'delete-workspace') {
               void submitDeleteWorkspace(dialog.workspace.id)
@@ -1642,7 +1801,6 @@ function HubDialog({
   workspaces,
   accounts,
   activeWorkspaceId,
-  globalDefaults,
   firebaseUser,
   showToast,
   onCollaborationChanged,
@@ -1651,9 +1809,6 @@ function HubDialog({
   onSubmitEditAccount,
   onSubmitAddWorkspace,
   onSubmitRenameWorkspace,
-  onSubmitPermissions,
-  onSubmitGlobalPermissions,
-  onResetGlobalPermissions,
   onConfirm,
   onConfirmLogout
 }: {
@@ -1661,7 +1816,6 @@ function HubDialog({
   workspaces: Workspace[]
   accounts: Account[]
   activeWorkspaceId: string | null
-  globalDefaults: AccountPermissions
   firebaseUser: FirebaseUser | null
   showToast: (message: string) => void
   onCollaborationChanged: () => void
@@ -1670,9 +1824,6 @@ function HubDialog({
   onSubmitEditAccount: (accountId: string, name: string, url: string) => void
   onSubmitAddWorkspace: (name: string) => void
   onSubmitRenameWorkspace: (id: string, name: string) => void
-  onSubmitPermissions: (permissions: AccountPermissions) => Promise<void>
-  onSubmitGlobalPermissions: (permissions: AccountPermissions) => Promise<void>
-  onResetGlobalPermissions: () => Promise<AccountPermissions>
   onConfirm: () => void
   onConfirmLogout: (logoutConnectedApps: boolean) => void
 }) {
@@ -1693,28 +1844,6 @@ function HubDialog({
         showToast={showToast}
         onCollaborationChanged={onCollaborationChanged}
         onClose={onClose}
-      />
-    )
-  }
-
-  if (dialog.kind === 'global-permissions') {
-    return (
-      <GlobalPermissionsDialog
-        globalDefaults={globalDefaults}
-        onClose={onClose}
-        onSave={onSubmitGlobalPermissions}
-        onResetDefaults={onResetGlobalPermissions}
-      />
-    )
-  }
-
-  if (dialog.kind === 'permissions') {
-    return (
-      <PermissionsDialog
-        account={dialog.account}
-        globalDefaults={globalDefaults}
-        onClose={onClose}
-        onSave={onSubmitPermissions}
       />
     )
   }
@@ -1766,8 +1895,7 @@ function HubDialog({
     )
   }
 
-  if (dialog.kind === 'add' || dialog.kind === 'rename') {
-    const rename = dialog.kind === 'rename'
+  if (dialog.kind === 'add') {
     return (
       <div className="dialog-backdrop" onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
@@ -1777,68 +1905,60 @@ function HubDialog({
           const formData = new FormData(event.currentTarget)
           const name = formData.get('account-name')
           if (typeof name !== 'string' || !name.trim()) return
-          if (rename) {
-            onSubmitAccount(name)
+          const workspaceId = formData.get('workspace-id')
+          const selectedWsId = typeof workspaceId === 'string' && workspaceId ? workspaceId : undefined
+          if (appMode === 'custom') {
+            const url = formData.get('website-url')
+            if (typeof url === 'string') onSubmitAccount(name, CUSTOM_APP_ID, url, selectedWsId)
           } else {
-            const workspaceId = formData.get('workspace-id')
-            const selectedWsId = typeof workspaceId === 'string' && workspaceId ? workspaceId : undefined
-            if (appMode === 'custom') {
-              const url = formData.get('website-url')
-              if (typeof url === 'string') onSubmitAccount(name, CUSTOM_APP_ID, url, selectedWsId)
-            } else {
-              const appId = formData.get('app-id')
-              if (typeof appId === 'string') onSubmitAccount(name, appId, undefined, selectedWsId)
-            }
+            const appId = formData.get('app-id')
+            if (typeof appId === 'string') onSubmitAccount(name, appId, undefined, selectedWsId)
           }
         }}>
-          <h2>{rename ? 'Rename app' : 'Add an app'}</h2>
-          <p>{rename ? 'Choose a name for this app.' : 'Choose an app or add any secure website. Each app gets its own login session.'}</p>
-          {!rename && (
+          <h2>Add an app</h2>
+          <p>Choose an app or add any secure website. Each app gets its own login session.</p>
+          <label htmlFor="account-workspace">Workspace</label>
+          <select
+            id="account-workspace"
+            name="workspace-id"
+            defaultValue={activeWorkspaceId ?? workspaces[0]?.id}
+          >
+            {workspaces.map((ws) => (
+              <option key={ws.id} value={ws.id}>
+                {ws.name}
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="app-mode">Type</label>
+          <select id="app-mode" name="app-mode" value={appMode} onChange={(event) => setAppMode(event.currentTarget.value === 'custom' ? 'custom' : 'app')}>
+            <option value="app">App</option>
+            <option value="custom">Custom website</option>
+          </select>
+          {appMode === 'app' ? (
             <>
-              <label htmlFor="account-workspace">Workspace</label>
-              <select
-                id="account-workspace"
-                name="workspace-id"
-                defaultValue={activeWorkspaceId ?? workspaces[0]?.id}
-              >
-                {workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                  </option>
+              <label htmlFor="app-id">App</label>
+              <select id="app-id" name="app-id" defaultValue="whatsapp">
+                {[...new Set(APP_CATALOG.map((app) => app.category))].map((category) => (
+                  <optgroup key={category} label={category}>
+                    {APP_CATALOG.filter((app) => app.category === category).map((app) => (
+                      <option key={app.id} value={app.id}>{app.name}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
-
-              <label htmlFor="app-mode">Type</label>
-              <select id="app-mode" name="app-mode" value={appMode} onChange={(event) => setAppMode(event.currentTarget.value === 'custom' ? 'custom' : 'app')}>
-                <option value="app">App</option>
-                <option value="custom">Custom website</option>
-              </select>
-              {appMode === 'app' ? (
-                <>
-                  <label htmlFor="app-id">App</label>
-                  <select id="app-id" name="app-id" defaultValue="whatsapp">
-                    {[...new Set(APP_CATALOG.map((app) => app.category))].map((category) => (
-                      <optgroup key={category} label={category}>
-                        {APP_CATALOG.filter((app) => app.category === category).map((app) => (
-                          <option key={app.id} value={app.id}>{app.name}</option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                </>
-              ) : (
-                <>
-                  <label htmlFor="website-url">Website URL</label>
-                  <input id="website-url" name="website-url" type="url" required placeholder="https://example.com" />
-                </>
-              )}
+            </>
+          ) : (
+            <>
+              <label htmlFor="website-url">Website URL</label>
+              <input id="website-url" name="website-url" type="url" required placeholder="https://example.com" />
             </>
           )}
           <label htmlFor="account-name">App name</label>
-          <input id="account-name" name="account-name" maxLength={40} required autoFocus defaultValue={rename ? dialog.account.name : ''} placeholder="e.g. Personal" />
+          <input id="account-name" name="account-name" maxLength={40} required autoFocus placeholder="e.g. Personal" />
           <div className="dialog-actions">
             <button type="button" className="dialog-secondary" onClick={onClose}>Cancel</button>
-            <button type="submit" className="dialog-primary">{rename ? 'Save name' : 'Add account'}</button>
+            <button type="submit" className="dialog-primary">Add account</button>
           </div>
         </form>
       </div>
@@ -1872,7 +1992,7 @@ function HubDialog({
             required
             autoFocus
             defaultValue={isRename ? dialog.workspace.name : ''}
-            placeholder="e.g. Work, Marketing, Social"
+            placeholder="e.g. Personal, Work, College"
           />
           <div className="dialog-actions">
             <button type="button" className="dialog-secondary" onClick={onClose}>Cancel</button>
@@ -1956,22 +2076,19 @@ function HubDialog({
     )
   }
 
-  const remove = dialog.kind === 'confirm-remove'
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
     }}>
       <section className="hub-dialog" role="alertdialog" aria-modal="true">
-        <h2>{remove ? 'Remove app?' : 'Clear app cache?'}</h2>
+        <h2>Remove app?</h2>
         <p>
-          {remove
-            ? `“${dialog.account.name}” and its saved site session data will be permanently deleted.`
-            : `Cached files for “${dialog.account.name}” will be deleted. Your login data will be kept.`}
+          {`“${dialog.account.name}” and its saved site session data will be permanently deleted.`}
         </p>
         <div className="dialog-actions">
           <button type="button" className="dialog-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className={remove ? 'dialog-danger' : 'dialog-primary'} onClick={onConfirm}>
-            {remove ? 'Remove app' : 'Clear cache'}
+          <button type="button" className="dialog-danger" onClick={onConfirm}>
+            Remove app
           </button>
         </div>
       </section>
@@ -2022,11 +2139,8 @@ function AccountContextMenu({
   y,
   isWorkspaceOwner,
   onEdit,
-  onRename,
   onMute,
   onReload,
-  onClearCache,
-  onPermissions,
   onRemove
 }: {
   account?: Account
@@ -2034,409 +2148,22 @@ function AccountContextMenu({
   y: number
   isWorkspaceOwner: boolean
   onEdit: (account: Account) => void
-  onRename: (account: Account) => void
   onMute: (account: Account) => void
   onReload: (account: Account) => void
-  onClearCache: (account: Account) => void
-  onPermissions: (account: Account) => void
   onRemove: (account: Account) => void
 }) {
   if (!account) return null
   return (
     <div className="context-menu" style={{ left: x, top: y }} onClick={(event) => event.stopPropagation()}>
       {isWorkspaceOwner && <button onClick={() => onEdit(account)}><Pencil size={14} />Edit app</button>}
-      {isWorkspaceOwner && <button onClick={() => onRename(account)}>Rename app</button>}
       <button onClick={() => onMute(account)}>{account.muted ? <Volume2 size={14} /> : <VolumeX size={14} />}{account.muted ? 'Unmute' : 'Mute'}</button>
       <button onClick={() => onReload(account)}><RefreshCw size={14} />Reload</button>
-      <button onClick={() => onClearCache(account)}>Clear cache</button>
-      <button onClick={() => onPermissions(account)}><Shield size={14} />Permissions</button>
       {isWorkspaceOwner && (
         <>
           <hr />
           <button className="danger" onClick={() => onRemove(account)}><Trash2 size={14} />Remove account</button>
         </>
       )}
-    </div>
-  )
-}
-
-function accountOrigin(account: Account): string {
-  try {
-    return new URL(account.url).origin
-  } catch {
-    return account.url
-  }
-}
-
-function PermissionsDialog({
-  account,
-  globalDefaults,
-  onClose,
-  onSave
-}: {
-  account: Account
-  globalDefaults: AccountPermissions
-  onClose: () => void
-  onSave: (permissions: AccountPermissions) => Promise<void>
-}) {
-  const [permissions, setPermissions] = useState<AccountPermissions>(() => ({
-    ...globalDefaults,
-    ...(account.permissions ?? {})
-  }))
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const origin = accountOrigin(account)
-
-  const updateKey = (key: keyof AccountPermissions, value: PermissionState) => {
-    setPermissions((prev) => ({ ...prev, [key]: value }))
-  }
-
-  const resetDefaults = () => {
-    setPermissions({ ...globalDefaults })
-  }
-
-  const handleSave = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setSaving(true)
-    setError(null)
-    try {
-      await onSave(permissions)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save permissions.')
-      setSaving(false)
-    }
-  }
-
-  const categories: Array<{
-    key: keyof AccountPermissions
-    label: string
-    description: string
-    icon: typeof Shield
-  }> = [
-      {
-        key: 'camera',
-        label: 'Camera',
-        description: 'Allow site to capture video from your camera',
-        icon: Camera
-      },
-      {
-        key: 'microphone',
-        label: 'Microphone',
-        description: 'Allow site to capture audio from your microphone',
-        icon: Mic
-      },
-      {
-        key: 'notifications',
-        label: 'Notifications',
-        description: 'Allow site to send desktop notifications',
-        icon: Bell
-      },
-      {
-        key: 'screenShare',
-        label: 'Screen Sharing',
-        description: 'Allow site to prompt to share windows or screens',
-        icon: Monitor
-      },
-      {
-        key: 'clipboard',
-        label: 'Clipboard Access',
-        description: 'Allow site to read from and write to system clipboard',
-        icon: Clipboard
-      },
-      {
-        key: 'geolocation',
-        label: 'Geolocation',
-        description: 'Allow site to access your physical location',
-        icon: MapPin
-      },
-      {
-        key: 'downloads',
-        label: 'Downloads',
-        description: 'Allow site to trigger automatic file downloads',
-        icon: Download
-      }
-    ]
-
-  return (
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose()
-      }}
-    >
-      <form
-        className="hub-dialog permissions-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="perm-title"
-        onSubmit={handleSave}
-      >
-        <header className="permissions-header">
-          <div className="permissions-title-wrap">
-            <span className="permissions-icon-badge">
-              <Shield size={18} />
-            </span>
-            <div>
-              <h2 id="perm-title">Permissions</h2>
-              <div className="permissions-subtitle">
-                <strong>{account.name}</strong> · <span className="permissions-origin">{origin}</span>
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="permissions-reset-btn"
-            onClick={resetDefaults}
-            disabled={saving}
-            title="Reset all to defaults"
-          >
-            <RotateCcw size={12} />
-            <span>Reset to defaults</span>
-          </button>
-        </header>
-
-        <div className="permissions-os-note">
-          Operating system privacy settings take precedence. If Camera or Microphone is blocked in OS settings, Social HUB cannot grant access.
-        </div>
-
-        {error && <div className="permissions-error-banner" role="alert">{error}</div>}
-
-        <div className="permissions-list">
-          {categories.map((cat) => {
-            const Icon = cat.icon
-            const state = permissions[cat.key]
-            return (
-              <div key={cat.key} className="permission-row">
-                <div className="permission-info">
-                  <div className="permission-row-header">
-                    <Icon size={14} className="permission-cat-icon" />
-                    <span className="permission-label">{cat.label}</span>
-                  </div>
-                  <span className="permission-desc">{cat.description}</span>
-                </div>
-                <div className="permission-toggle-group" role="group" aria-label={`${cat.label} permission`}>
-                  <button
-                    type="button"
-                    className={`perm-btn allow ${state === 'allow' ? 'selected' : ''}`}
-                    aria-pressed={state === 'allow'}
-                    disabled={saving}
-                    onClick={() => updateKey(cat.key, 'allow')}
-                  >
-                    Allow
-                  </button>
-                  <button
-                    type="button"
-                    className={`perm-btn block ${state === 'block' ? 'selected' : ''}`}
-                    aria-pressed={state === 'block'}
-                    disabled={saving}
-                    onClick={() => updateKey(cat.key, 'block')}
-                  >
-                    Block
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="dialog-actions">
-          <button type="button" className="dialog-secondary" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          <button type="submit" className="dialog-primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save permissions'}
-          </button>
-        </div>
-      </form>
-    </div>
-  )
-}
-
-function GlobalPermissionsDialog({
-  globalDefaults,
-  onClose,
-  onSave,
-  onResetDefaults
-}: {
-  globalDefaults: AccountPermissions
-  onClose: () => void
-  onSave: (permissions: AccountPermissions) => Promise<void>
-  onResetDefaults: () => Promise<AccountPermissions>
-}) {
-  const [permissions, setPermissions] = useState<AccountPermissions>(() => ({
-    ...DEFAULT_ACCOUNT_PERMISSIONS,
-    ...globalDefaults
-  }))
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const updateKey = (key: keyof AccountPermissions, value: PermissionState) => {
-    setPermissions((prev) => ({ ...prev, [key]: value }))
-  }
-
-  const resetToFactory = async () => {
-    try {
-      const reset = await onResetDefaults()
-      setPermissions({ ...reset })
-    } catch {
-      setPermissions({ ...DEFAULT_ACCOUNT_PERMISSIONS })
-    }
-  }
-
-  const handleSave = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setSaving(true)
-    setError(null)
-    try {
-      await onSave(permissions)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save default permissions.')
-      setSaving(false)
-    }
-  }
-
-  const categories: Array<{
-    key: keyof AccountPermissions
-    label: string
-    description: string
-    icon: typeof ShieldCheck
-  }> = [
-      {
-        key: 'camera',
-        label: 'Camera',
-        description: 'Default camera access for new accounts',
-        icon: Camera
-      },
-      {
-        key: 'microphone',
-        label: 'Microphone',
-        description: 'Default microphone access for new accounts',
-        icon: Mic
-      },
-      {
-        key: 'notifications',
-        label: 'Notifications',
-        description: 'Default notification permission for new accounts',
-        icon: Bell
-      },
-      {
-        key: 'screenShare',
-        label: 'Screen Sharing',
-        description: 'Default screen sharing permission for new accounts',
-        icon: Monitor
-      },
-      {
-        key: 'clipboard',
-        label: 'Clipboard Access',
-        description: 'Default clipboard access for new accounts',
-        icon: Clipboard
-      },
-      {
-        key: 'geolocation',
-        label: 'Geolocation',
-        description: 'Default physical location permission for new accounts',
-        icon: MapPin
-      },
-      {
-        key: 'downloads',
-        label: 'Downloads',
-        description: 'Default file download permission for new accounts',
-        icon: Download
-      }
-    ]
-
-  return (
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose()
-      }}
-    >
-      <form
-        className="hub-dialog permissions-dialog global-permissions-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="global-perm-title"
-        onSubmit={handleSave}
-      >
-        <header className="permissions-header">
-          <div className="permissions-title-wrap">
-            <span className="permissions-icon-badge">
-              <ShieldCheck size={18} />
-            </span>
-            <div>
-              <h2 id="global-perm-title">Permissions</h2>
-              <div className="permissions-subtitle">
-                <strong>Default settings</strong> · <span className="permissions-origin">Applied to newly created accounts</span>
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="permissions-reset-btn"
-            onClick={resetToFactory}
-            disabled={saving}
-            title="Reset to initial factory defaults"
-          >
-            <RotateCcw size={12} />
-            <span>Reset to defaults</span>
-          </button>
-        </header>
-
-        <div className="permissions-os-note">
-          These settings define default permissions for newly created accounts. Existing accounts keep their current settings, and individual account permissions can still be managed independently.
-        </div>
-
-        {error && <div className="permissions-error-banner" role="alert">{error}</div>}
-
-        <div className="permissions-list">
-          {categories.map((cat) => {
-            const Icon = cat.icon
-            const state = permissions[cat.key]
-            return (
-              <div key={cat.key} className="permission-row">
-                <div className="permission-info">
-                  <div className="permission-row-header">
-                    <Icon size={14} className="permission-cat-icon" />
-                    <span className="permission-label">{cat.label}</span>
-                  </div>
-                  <span className="permission-desc">{cat.description}</span>
-                </div>
-                <div className="permission-toggle-group" role="group" aria-label={`${cat.label} default permission`}>
-                  <button
-                    type="button"
-                    className={`perm-btn allow ${state === 'allow' ? 'selected' : ''}`}
-                    aria-pressed={state === 'allow'}
-                    disabled={saving}
-                    onClick={() => updateKey(cat.key, 'allow')}
-                  >
-                    Allow
-                  </button>
-                  <button
-                    type="button"
-                    className={`perm-btn block ${state === 'block' ? 'selected' : ''}`}
-                    aria-pressed={state === 'block'}
-                    disabled={saving}
-                    onClick={() => updateKey(cat.key, 'block')}
-                  >
-                    Block
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="dialog-actions">
-          <button type="button" className="dialog-secondary" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          <button type="submit" className="dialog-primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save defaults'}
-          </button>
-        </div>
-      </form>
     </div>
   )
 }

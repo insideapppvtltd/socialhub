@@ -32,6 +32,33 @@ export interface SocialHubAPI {
   removeAccount(id: string): Promise<void>
   updatePreferences(preferences: Partial<Preferences>): Promise<Preferences>
   setSidebarOverlay(active: boolean): void
+  openFloatingOverlay?(payload: {
+    panel: 'notifications' | 'downloads' | 'permissions' | 'passwords' | 'profile'
+    bounds: { x: number; y: number; width: number; height: number }
+    profile?: {
+      displayName?: string | null
+      email?: string | null
+      photoURL?: string | null
+      uid?: string
+      isAnonymous?: boolean
+    }
+  }): Promise<boolean>
+  closeFloatingOverlay?(): Promise<void>
+  resizeFloatingOverlay?(size: { width?: number; height?: number }): Promise<void>
+  onOverlayPanel?(callback: (payload: {
+    panel: 'notifications' | 'downloads' | 'permissions' | 'passwords' | 'profile'
+    bounds: { x: number; y: number; width: number; height: number }
+    profile?: {
+      displayName?: string | null
+      email?: string | null
+      photoURL?: string | null
+      uid?: string
+      isAnonymous?: boolean
+    }
+  }) => void): () => void
+  onOverlayClosed?(callback: () => void): () => void
+  requestMainDialog?(kind: 'confirm-logout'): Promise<void>
+  onOpenMainDialog?(callback: (kind: 'confirm-logout') => void): () => void
   onState(callback: (state: HubState) => void): () => void
   onDownload(callback: (update: DownloadUpdate) => void): () => void
   onAddAccountShortcut(callback: () => void): () => void
@@ -105,6 +132,13 @@ const api: SocialHubAPI = {
   removeAccount: (id) => ipcRenderer.invoke('hub:remove-account', id),
   updatePreferences: (preferences) => ipcRenderer.invoke('hub:update-preferences', preferences),
   setSidebarOverlay: (active) => ipcRenderer.send('hub:set-sidebar-overlay', active),
+  openFloatingOverlay: (payload) => ipcRenderer.invoke('hub:open-floating-overlay', payload),
+  closeFloatingOverlay: () => ipcRenderer.invoke('hub:close-floating-overlay'),
+  resizeFloatingOverlay: (size) => ipcRenderer.invoke('hub:resize-floating-overlay', size),
+  onOverlayPanel: (callback) => subscribe('hub:overlay-panel', callback),
+  onOverlayClosed: (callback) => subscribe('hub:overlay-closed', callback),
+  requestMainDialog: (kind) => ipcRenderer.invoke('hub:request-main-dialog', kind),
+  onOpenMainDialog: (callback) => subscribe('hub:open-main-dialog', callback),
   onState: (callback) => subscribe('hub:state', callback),
   onDownload: (callback) => subscribe('hub:download', callback),
   onAddAccountShortcut: (callback) => subscribe('hub:add-account-shortcut', callback),

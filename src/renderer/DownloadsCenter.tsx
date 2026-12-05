@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import {
   Download,
   ExternalLink,
@@ -15,6 +16,7 @@ import type { HubDownloadItem } from '../main/types'
 
 interface DownloadsCenterProps {
   downloads: HubDownloadItem[]
+  anchorStyle?: CSSProperties
   onOpen: (id: string) => void
   onShowInFolder: (id: string) => void
   onRemove: (id: string) => void
@@ -78,6 +80,7 @@ function getStatusLabel(state: HubDownloadItem['state']): string {
 
 export function DownloadsCenter({
   downloads,
+  anchorStyle,
   onOpen,
   onShowInFolder,
   onRemove,
@@ -88,7 +91,7 @@ export function DownloadsCenter({
   const clearableCount = downloads.filter((d) => d.state !== 'progressing').length
 
   return (
-    <div className="notifications-panel downloads-panel" role="region" aria-label="Downloads Center">
+    <div className="notifications-panel downloads-panel" style={anchorStyle} role="region" aria-label="Downloads Center">
       <div className="notifications-header">
         <div className="notifications-title-wrap">
           <h3 className="notifications-title">Downloads</h3>

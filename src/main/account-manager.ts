@@ -752,7 +752,7 @@ export class AccountManager {
   getNotifications(): HubNotificationItem[] {
     const raw = store.get('notifications')
     if (!Array.isArray(raw)) return []
-    return pruneNotifications(raw)
+    return pruneNotifications(raw).filter((item) => item.type !== 'download')
   }
 
   addNotification(

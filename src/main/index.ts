@@ -7,6 +7,7 @@ import {
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { TITLEBAR_HEIGHT } from '../shared/layout'
 import { AccountManager } from './account-manager'
 import { registerIpc } from './ipc'
 import { HubNotifications } from './notifications'
@@ -50,20 +51,31 @@ if (!gotLock) {
   })
 
   const publishState = (): void => {
-    if (window && !window.isDestroyed()) window.webContents.send('hub:state', makeState())
+    const nextState = makeState()
+    if (window && !window.isDestroyed()) window.webContents.send('hub:state', nextState)
+    const overlayContents = viewManager?.getOverlayWebContents()
+    if (overlayContents) overlayContents.send('hub:state', nextState)
     tray?.refresh()
   }
 
   const publishDownload = (update: DownloadUpdate): void => {
     if (window && !window.isDestroyed()) window.webContents.send('hub:download', update)
+    const overlayContents = viewManager?.getOverlayWebContents()
+    if (overlayContents) overlayContents.send('hub:download', update)
   }
 
   const publishNotifications = (): void => {
-    if (window && !window.isDestroyed()) window.webContents.send('hub:notifications', accountManager.getNotifications())
+    const items = accountManager.getNotifications()
+    if (window && !window.isDestroyed()) window.webContents.send('hub:notifications', items)
+    const overlayContents = viewManager?.getOverlayWebContents()
+    if (overlayContents) overlayContents.send('hub:notifications', items)
   }
 
   const publishDownloads = (): void => {
-    if (window && !window.isDestroyed()) window.webContents.send('hub:downloads', accountManager.getDownloads())
+    const items = accountManager.getDownloads()
+    if (window && !window.isDestroyed()) window.webContents.send('hub:downloads', items)
+    const overlayContents = viewManager?.getOverlayWebContents()
+    if (overlayContents) overlayContents.send('hub:downloads', items)
   }
 
   function createWindow(): BrowserWindow {
@@ -74,6 +86,16 @@ if (!gotLock) {
       minHeight: 540,
       show: false,
       title: 'Social Hub',
+      titleBarStyle: 'hidden',
+      ...(process.platform !== 'darwin'
+        ? {
+            titleBarOverlay: {
+              color: '#00000000',
+              symbolColor: nativeTheme.shouldUseDarkColors ? '#e8ede9' : '#202923',
+              height: TITLEBAR_HEIGHT
+            }
+          }
+        : {}),
       icon: path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources', 'icon.png'),
       webPreferences: {
         preload: path.join(__dirname, '../preload/index.cjs'),
@@ -143,6 +165,17 @@ if (!gotLock) {
     accountManager = new AccountManager()
     nativeTheme.themeSource = accountManager.preferences().theme
     nativeTheme.on('updated', () => {
+      if (window && !window.isDestroyed() && process.platform !== 'darwin') {
+        try {
+          window.setTitleBarOverlay({
+            color: '#00000000',
+            symbolColor: nativeTheme.shouldUseDarkColors ? '#e8ede9' : '#202923',
+            height: TITLEBAR_HEIGHT
+          })
+        } catch {
+          // ignore on platforms without titleBarOverlay
+        }
+      }
       publishState()
     })
     if (accountManager.preferences().launchAtStartup) {
@@ -168,6 +201,7 @@ if (!gotLock) {
       publishDownloads
     )
     await viewManager.initialize()
+    if (rendererUrl) viewManager.setOverlayRendererUrl(rendererUrl)
     const [contentWidth, contentHeight] = mainWindow.getContentSize()
     viewManager.resizeToContent(contentWidth, contentHeight)
     tray = new HubTray(mainWindow, accountManager, viewManager, publishState)
@@ -181,6 +215,17 @@ if (!gotLock) {
       makeState,
       (preferences) => {
         nativeTheme.themeSource = preferences.theme
+        if (window && !window.isDestroyed() && process.platform !== 'darwin') {
+          try {
+            window.setTitleBarOverlay({
+              color: '#00000000',
+              symbolColor: nativeTheme.shouldUseDarkColors ? '#e8ede9' : '#202923',
+              height: TITLEBAR_HEIGHT
+            })
+          } catch {
+            // ignore on platforms without titleBarOverlay
+          }
+        }
         if (preferences.doNotDisturb) {
           notifications.dismissAllCalls()
         }
