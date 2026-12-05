@@ -127,23 +127,40 @@ service cloud.firestore {
 
       // Workspace updates:
       // - Workspace owner can update workspace data and manage collaborator membership (ws_users_ids),
-      //   but CANNOT alter ws_id, ws_owner_id, ws_at_created, or remove themselves from ws_users_ids.
+      //   but CANNOT alter ws_id, ws_at_created, or remove themselves from ws_users_ids.
+      // - Workspace owner can atomically transfer ws_owner_id to an existing collaborator in ws_users_ids,
+      //   retaining both the previous owner and new owner in ws_users_ids and only modifying
+      //   ws_owner_id, ws_users_ids, and ws_at_updated.
       // - Listed collaborators can only update ws_at_last_visit when opening/switching into the workspace,
       //   and CANNOT modify ws_users_ids, ws_owner_id, accounts, passwords, or metadata.
       allow update: if request.auth != null
                     && request.resource.data.ws_id == resource.data.ws_id
-                    && request.resource.data.ws_owner_id == resource.data.ws_owner_id
                     && (!('ws_at_created' in resource.data) || request.resource.data.ws_at_created == resource.data.ws_at_created)
                     && (
                       (
                         resource.data.ws_owner_id == request.auth.uid
+                        && request.resource.data.ws_owner_id == resource.data.ws_owner_id
                         && request.resource.data.ws_users_ids is list
                         && resource.data.ws_owner_id in request.resource.data.ws_users_ids
                         && (!('ws_passwords' in request.resource.data) || request.resource.data.ws_passwords is list)
                       )
                       ||
                       (
+                        resource.data.ws_owner_id == request.auth.uid
+                        && request.resource.data.ws_owner_id is string
+                        && request.resource.data.ws_owner_id.size() > 0
+                        && request.resource.data.ws_owner_id != resource.data.ws_owner_id
+                        && resource.data.ws_users_ids is list
+                        && request.resource.data.ws_owner_id in resource.data.ws_users_ids
+                        && request.resource.data.ws_users_ids is list
+                        && request.resource.data.ws_owner_id in request.resource.data.ws_users_ids
+                        && resource.data.ws_owner_id in request.resource.data.ws_users_ids
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ws_owner_id', 'ws_users_ids', 'ws_at_updated'])
+                      )
+                      ||
+                      (
                         resource.data.ws_owner_id != request.auth.uid
+                        && request.resource.data.ws_owner_id == resource.data.ws_owner_id
                         && resource.data.ws_users_ids is list
                         && request.auth.uid in resource.data.ws_users_ids
                         && request.resource.data.ws_users_ids == resource.data.ws_users_ids

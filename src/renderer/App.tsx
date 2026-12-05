@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  MoreVertical,
   Pencil,
   PhoneCall,
   Plus,
@@ -58,6 +59,7 @@ import {
   findRegisteredUserByEmail,
   addWorkspaceCollaborator,
   removeWorkspaceCollaborator,
+  transferWorkspaceOwnership,
   isValidCollaboratorEmail,
   WORKSPACES_COLLECTION,
   type FirestoreWorkspaceDocument,
@@ -1762,8 +1764,8 @@ export default function App() {
           activeWorkspaceId={currentWorkspaceId ?? null}
           firebaseUser={firebaseUser}
           showToast={showToast}
-          onCollaborationChanged={() => {
-            if (firebaseUser) void syncFirebaseData(firebaseUser)
+          onCollaborationChanged={async () => {
+            if (firebaseUser) await syncFirebaseData(firebaseUser)
           }}
           onClose={() => setDialog(null)}
           onSubmitAccount={(name, appId, url, workspaceId) => void submitAccount(name, appId, url, workspaceId)}
@@ -2178,7 +2180,7 @@ function CollaboratorsModal({
   workspace: Workspace
   firebaseUser: FirebaseUser | null
   showToast: (message: string) => void
-  onCollaborationChanged: () => void
+  onCollaborationChanged: () => void | Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(true)
@@ -2188,7 +2190,15 @@ function CollaboratorsModal({
   const [success, setSuccess] = useState<string | null>(null)
 
   const [emailInput, setEmailInput] = useState('')
-  const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null)
+  const [openMenuCollab, setOpenMenuCollab] = useState<{
+    collab: WorkspaceCollaboratorProfile
+    top: number
+    right: number
+  } | null>(null)
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: 'remove' | 'transfer'
+    collab: WorkspaceCollaboratorProfile
+  } | null>(null)
 
   const loadDetails = useCallback(async () => {
     if (!firebaseUser) {
@@ -2211,6 +2221,30 @@ function CollaboratorsModal({
   useEffect(() => {
     void loadDetails()
   }, [loadDetails])
+
+  useEffect(() => {
+    if (!openMenuCollab && !confirmAction) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Element && !target.closest('.collab-action-menu, .collab-menu-btn')) {
+        setOpenMenuCollab(null)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (openMenuCollab) {
+        setOpenMenuCollab(null)
+      } else if (confirmAction && !busy) {
+        setConfirmAction(null)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [openMenuCollab, confirmAction, busy])
 
   const isOwner = Boolean(firebaseUser && details && details.ownerId === firebaseUser.uid)
 
@@ -2250,7 +2284,7 @@ function CollaboratorsModal({
       setSuccess('Collaborator added successfully.')
       showToast(`${found.user_name || found.user_email} added as collaborator.`)
       await loadDetails()
-      onCollaborationChanged()
+      await onCollaborationChanged()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong while updating workspace collaborators.')
     } finally {
@@ -2263,23 +2297,55 @@ function CollaboratorsModal({
     setBusy(true)
     setError(null)
     setSuccess(null)
+    setOpenMenuCollab(null)
     try {
       const res = await removeWorkspaceCollaborator(firebaseUser, workspace.id, collaborator.user_id)
       if (!res.removed) {
         setError(res.message)
+        setConfirmAction(null)
         return
       }
-      setConfirmRemoveUid(null)
+      setConfirmAction(null)
       setSuccess(res.message)
       showToast(`${collaborator.user_name || collaborator.user_email} removed from workspace.`)
       await loadDetails()
-      onCollaborationChanged()
+      await onCollaborationChanged()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove collaborator.')
+      setConfirmAction(null)
     } finally {
       setBusy(false)
     }
   }
+
+  const handleConfirmTransferOwnership = async (collaborator: WorkspaceCollaboratorProfile) => {
+    if (busy || !firebaseUser) return
+    setBusy(true)
+    setError(null)
+    setSuccess(null)
+    setOpenMenuCollab(null)
+    try {
+      const res = await transferWorkspaceOwnership(firebaseUser, workspace.id, collaborator.user_id)
+      if (!res.transferred) {
+        setError(res.message)
+        setConfirmAction(null)
+        return
+      }
+      setConfirmAction(null)
+      setSuccess(res.message)
+      showToast(`Ownership of “${workspace.name}” transferred to ${collaborator.user_name || collaborator.user_email}.`)
+      await loadDetails()
+      await onCollaborationChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not transfer workspace ownership.')
+      setConfirmAction(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const currentOwnerLabel =
+    details?.owner?.user_name || details?.owner?.user_email || details?.ownerId || 'Current owner'
 
   return (
     <div
@@ -2339,7 +2405,9 @@ function CollaboratorsModal({
               ) : (
                 <div className="collab-list" role="list">
                   {details.collaborators.map((collab) => {
-                    const isConfirming = confirmRemoveUid === collab.user_id
+                    const canManageMember =
+                      isOwner && collab.user_id !== details.ownerId && collab.user_id !== firebaseUser?.uid
+                    const isMenuOpen = openMenuCollab?.collab.user_id === collab.user_id
                     return (
                       <div key={collab.user_id} className="collab-row" role="listitem">
                         <div className="collab-user-info">
@@ -2355,40 +2423,35 @@ function CollaboratorsModal({
                             <span className="collab-user-email">{collab.user_email || collab.user_id}</span>
                           </div>
                         </div>
-                        {isOwner && (
-                          isConfirming ? (
-                            <div className="collab-confirm-actions">
-                              <button
-                                type="button"
-                                className="collab-mini-btn"
-                                disabled={busy}
-                                onClick={() => setConfirmRemoveUid(null)}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                className="collab-mini-btn danger"
-                                disabled={busy}
-                                onClick={() => void handleConfirmRemove(collab)}
-                              >
-                                {busy ? 'Removing...' : 'Confirm'}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="collab-remove-btn"
-                              disabled={busy}
-                              onClick={() => {
-                                setError(null)
-                                setSuccess(null)
-                                setConfirmRemoveUid(collab.user_id)
-                              }}
-                            >
-                              Remove
-                            </button>
-                          )
+                        {canManageMember && (
+                          <button
+                            type="button"
+                            className={`collab-menu-btn ${isMenuOpen ? 'active' : ''}`}
+                            disabled={busy}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            aria-label={`Actions for ${collab.user_name || collab.user_email}`}
+                            title="Collaborator actions"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              if (isMenuOpen) {
+                                setOpenMenuCollab(null)
+                                return
+                              }
+                              const rect = event.currentTarget.getBoundingClientRect()
+                              const menuHeight = 84
+                              const openUp = rect.bottom + menuHeight + 12 > window.innerHeight
+                              setError(null)
+                              setSuccess(null)
+                              setOpenMenuCollab({
+                                collab,
+                                top: openUp ? Math.max(8, rect.top - menuHeight - 4) : Math.round(rect.bottom + 4),
+                                right: Math.max(10, Math.round(window.innerWidth - rect.right))
+                              })
+                            }}
+                          >
+                            <MoreVertical size={14} />
+                          </button>
                         )}
                       </div>
                     )
@@ -2443,6 +2506,114 @@ function CollaboratorsModal({
           </button>
         </div>
       </section>
+
+      {openMenuCollab && (
+        <div
+          className="collab-action-menu"
+          role="menu"
+          style={{ top: openMenuCollab.top, right: openMenuCollab.right }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="collab-action-item"
+            disabled={busy}
+            onClick={() => {
+              const target = openMenuCollab.collab
+              setOpenMenuCollab(null)
+              setConfirmAction({ kind: 'transfer', collab: target })
+            }}
+          >
+            Transfer ownership
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="collab-action-item danger"
+            disabled={busy}
+            onClick={() => {
+              const target = openMenuCollab.collab
+              setOpenMenuCollab(null)
+              setConfirmAction({ kind: 'remove', collab: target })
+            }}
+          >
+            Remove user
+          </button>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div
+          className="dialog-backdrop collab-confirm-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !busy) setConfirmAction(null)
+          }}
+        >
+          <section className="hub-dialog collab-confirm-dialog" role="alertdialog" aria-modal="true">
+            {confirmAction.kind === 'remove' ? (
+              <>
+                <h2>Remove collaborator?</h2>
+                <p>
+                  Remove <strong>{confirmAction.collab.user_name || confirmAction.collab.user_email}</strong>
+                  {confirmAction.collab.user_email ? ` (${confirmAction.collab.user_email})` : ''} from workspace{' '}
+                  <strong>“{workspace.name}”</strong>? They will immediately lose access to this workspace and its shared apps.
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="dialog-secondary"
+                    disabled={busy}
+                    onClick={() => setConfirmAction(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="dialog-danger"
+                    disabled={busy}
+                    onClick={() => void handleConfirmRemove(confirmAction.collab)}
+                  >
+                    {busy ? 'Removing...' : 'Remove user'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2>Transfer workspace ownership?</h2>
+                <p>
+                  Transfer ownership of <strong>“{workspace.name}”</strong> from{' '}
+                  <strong>{currentOwnerLabel}</strong> to{' '}
+                  <strong>{confirmAction.collab.user_name || confirmAction.collab.user_email}</strong>
+                  {confirmAction.collab.user_email ? ` (${confirmAction.collab.user_email})` : ''}?
+                </p>
+                <p className="collab-transfer-note">
+                  {confirmAction.collab.user_name || confirmAction.collab.user_email} will become the workspace owner,
+                  and you will remain a collaborator without owner-only privileges.
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="dialog-secondary"
+                    disabled={busy}
+                    onClick={() => setConfirmAction(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="dialog-primary"
+                    disabled={busy}
+                    onClick={() => void handleConfirmTransferOwnership(confirmAction.collab)}
+                  >
+                    {busy ? 'Transferring...' : 'Transfer ownership'}
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   )
 }

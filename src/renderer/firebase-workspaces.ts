@@ -1177,7 +1177,7 @@ export async function addWorkspaceCollaborator(
 }
 
 /**
- * Removes a collaborator UID from `ws_users_ids` atomically via `arrayRemove`.
+ * Removes a collaborator UID from `ws_users_ids` atomically inside a transaction.
  * Enforces owner-only authorization and prevents removing the owner.
  */
 export async function removeWorkspaceCollaborator(
@@ -1193,33 +1193,111 @@ export async function removeWorkspaceCollaborator(
   try {
     const db = firestoreInstance || getFirebaseFirestore()
     const docRef = doc(db, WORKSPACES_COLLECTION, workspaceId)
-    const snap = await getDoc(docRef)
-    if (!snap.exists()) {
-      return { removed: false, message: 'Workspace document not found.' }
-    }
 
-    const data = snap.data() as FirestoreWorkspaceDocument
-    if (data.ws_owner_id !== user.uid) {
-      return { removed: false, message: 'Only the workspace owner can remove collaborators.' }
-    }
+    const outcome = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef)
+      if (!snap.exists()) {
+        return { removed: false, message: 'Workspace document not found.' }
+      }
 
-    if (collaboratorUid === data.ws_owner_id) {
-      return { removed: false, message: 'The workspace owner cannot be removed.' }
-    }
+      const data = snap.data() as FirestoreWorkspaceDocument
+      if (data.ws_owner_id !== user.uid) {
+        return { removed: false, message: 'Only the workspace owner can remove collaborators.' }
+      }
 
-    await updateDoc(docRef, {
-      ws_users_ids: arrayRemove(collaboratorUid),
-      ws_at_updated: serverTimestamp()
+      if (collaboratorUid === data.ws_owner_id) {
+        return { removed: false, message: 'The workspace owner cannot be removed.' }
+      }
+
+      const currentIds = Array.isArray(data.ws_users_ids) ? data.ws_users_ids : []
+      if (!currentIds.includes(collaboratorUid)) {
+        return { removed: false, message: 'Selected user is not a collaborator in this workspace.' }
+      }
+
+      tx.update(docRef, {
+        ws_users_ids: arrayRemove(collaboratorUid),
+        ws_at_updated: serverTimestamp()
+      })
+      return { removed: true, message: 'Collaborator removed successfully.' }
     })
 
-    console.log(
-      `[FIRESTORE][WORKSPACES][COLLAB][REMOVE] Project: ${FIREBASE_PROJECT_ID} | Workspace: ${workspaceId} | Removed UID: ${collaboratorUid}`
-    )
-    return { removed: true, message: 'Collaborator removed successfully.' }
+    if (outcome.removed) {
+      console.log(
+        `[FIRESTORE][WORKSPACES][COLLAB][REMOVE] Project: ${FIREBASE_PROJECT_ID} | Workspace: ${workspaceId} | Removed UID: ${collaboratorUid}`
+      )
+    }
+    return outcome
   } catch (error) {
     return {
       removed: false,
-      message: formatFirestoreCollabError(error, 'removeWorkspaceCollaborator', workspaceId, 'Something went wrong while removing the collaborator.')
+      message: formatFirestoreCollabError(error, 'removeWorkspaceCollaborator', workspaceId, 'Something went wrong while removing the collaborator.', user.uid)
+    }
+  }
+}
+
+/**
+ * Atomically transfers workspace ownership (`ws_owner_id`) to an existing collaborator UID.
+ * Keeps both the previous owner and the new owner in `ws_users_ids` alongside all other collaborators.
+ */
+export async function transferWorkspaceOwnership(
+  user: User | null,
+  workspaceId: string,
+  newOwnerUid: string,
+  firestoreInstance?: Firestore
+): Promise<{ transferred: boolean; message: string; newOwnerUid?: string }> {
+  if (!user || !user.uid || !workspaceId || !newOwnerUid) {
+    return { transferred: false, message: 'Authentication and a valid collaborator are required.' }
+  }
+
+  try {
+    const db = firestoreInstance || getFirebaseFirestore()
+    const docRef = doc(db, WORKSPACES_COLLECTION, workspaceId)
+
+    const outcome = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef)
+      if (!snap.exists()) {
+        return { transferred: false, message: 'Workspace document not found.' }
+      }
+
+      const data = snap.data() as FirestoreWorkspaceDocument
+      if (data.ws_owner_id !== user.uid) {
+        return { transferred: false, message: 'Only the current workspace owner can transfer ownership.' }
+      }
+
+      if (newOwnerUid === data.ws_owner_id || newOwnerUid === user.uid) {
+        return { transferred: false, message: 'You cannot transfer workspace ownership to yourself.' }
+      }
+
+      const currentIds = Array.isArray(data.ws_users_ids) ? data.ws_users_ids : []
+      if (!currentIds.includes(newOwnerUid)) {
+        return { transferred: false, message: 'Selected user must be an existing collaborator in this workspace.' }
+      }
+
+      const nextUserIds = Array.from(new Set([...currentIds, data.ws_owner_id, newOwnerUid]))
+      tx.update(docRef, {
+        ws_owner_id: newOwnerUid,
+        ws_users_ids: nextUserIds,
+        ws_at_updated: serverTimestamp()
+      })
+
+      return {
+        transferred: true,
+        message: 'Workspace ownership transferred successfully.',
+        newOwnerUid
+      }
+    })
+
+    if (outcome.transferred) {
+      setLocalWorkspaceOwner(workspaceId, newOwnerUid)
+      console.log(
+        `[FIRESTORE][WORKSPACES][COLLAB][TRANSFER] Project: ${FIREBASE_PROJECT_ID} | Workspace: ${workspaceId} | From: ${user.uid} -> To: ${newOwnerUid}`
+      )
+    }
+    return outcome
+  } catch (error) {
+    return {
+      transferred: false,
+      message: formatFirestoreCollabError(error, 'transferWorkspaceOwnership', workspaceId, 'Something went wrong while transferring workspace ownership.', user.uid)
     }
   }
 }

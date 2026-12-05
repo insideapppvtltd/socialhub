@@ -346,12 +346,80 @@ body.overlay-mode #root {
 .collab-user-name { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .collab-user-email { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .collab-owner-badge { font-size: 9px; font-weight: 800; letter-spacing: .6px; color: var(--green); background: var(--surface); border: 1px solid var(--green); border-radius: 99px; padding: 2px 8px; flex-shrink: 0; }
-.collab-remove-btn { border: 1px solid var(--line); background: transparent; color: #c43c3c; font-size: 10.5px; font-weight: 600; border-radius: 6px; padding: 4px 9px; cursor: pointer; flex-shrink: 0; }
-.collab-remove-btn:hover:not(:disabled) { background: #fdecec; border-color: #f5bcbc; }
-.collab-remove-btn:disabled { opacity: 0.5; cursor: default; }
-.collab-confirm-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.collab-mini-btn { border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 10.5px; font-weight: 600; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
-.collab-mini-btn.danger { background: #c43c3c; border-color: #c43c3c; color: #ffffff; }
+.collab-menu-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color .14s, color .14s, border-color .14s;
+}
+.collab-menu-btn:hover:not(:disabled),
+.collab-menu-btn.active {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--text);
+}
+.collab-menu-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.collab-action-menu {
+  position: fixed;
+  min-width: 170px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 80;
+}
+.collab-action-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.collab-action-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.collab-action-item.danger {
+  color: #c43c3c;
+}
+.collab-action-item.danger:hover:not(:disabled) {
+  background: #fdecec;
+}
+.collab-action-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.collab-confirm-backdrop {
+  z-index: 90;
+}
+.collab-confirm-dialog {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+}
+.collab-transfer-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
 .collab-add-box { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--sidebar); display: flex; flex-direction: column; gap: 8px; }
 .collab-input-row { display: flex; gap: 6px; align-items: center; }
 .hub-dialog .collab-input-row input { flex: 1; margin: 0; }
