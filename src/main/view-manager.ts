@@ -1621,7 +1621,13 @@ export class ViewManager {
   }
 
   private handleDownload(accountId: string, item: DownloadItem, _contents: WebContents): void {
+    const initiatingUserId = this.accounts.getCurrentUser()
+    if (!initiatingUserId) {
+      item.cancel()
+      return
+    }
     const account = this.accounts.get(accountId)
+    const initiatingWorkspaceId = account?.workspaceId
     const filename = path.basename(item.getFilename())
     const destination = path.join(app.getPath('downloads'), filename)
     item.setSavePath(destination)
@@ -1632,13 +1638,18 @@ export class ViewManager {
     const mimeType = typeof item.getMimeType === 'function' ? item.getMimeType() || undefined : undefined
     let lastProgressPersistAt = 0
 
+    const isSameUserActive = (): boolean => this.accounts.getCurrentUser() === initiatingUserId
+
     const persistRecord = (
       state: HubDownloadItem['state'],
       completedAt?: number,
       savedPath?: string
     ): void => {
+      if (!isSameUserActive()) return
       this.accounts.upsertDownload({
         id: downloadId,
+        userId: initiatingUserId,
+        workspaceId: initiatingWorkspaceId,
         accountId,
         accountName: account?.name,
         platformName,
@@ -1657,6 +1668,7 @@ export class ViewManager {
     persistRecord('progressing', undefined, destination)
 
     const publish = (state: DownloadUpdate['state']) => {
+      if (!isSameUserActive()) return
       const savedPath = state === 'completed' ? destination : undefined
       const update: DownloadUpdate = {
         accountId,
@@ -1674,7 +1686,7 @@ export class ViewManager {
       }
     }
     item.on('updated', () => {
-      if (item.isPaused()) return
+      if (item.isPaused() || !isSameUserActive()) return
       this.onDownload({
         accountId,
         filename,

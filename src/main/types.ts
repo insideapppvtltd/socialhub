@@ -86,6 +86,8 @@ export interface DownloadUpdate {
 
 export interface HubDownloadItem {
   id: string
+  userId?: string
+  workspaceId?: string
   accountId: string
   accountName?: string
   platformName?: string
@@ -111,6 +113,7 @@ export type NotificationType = 'chat' | 'call' | 'download'
 
 export interface HubNotificationItem {
   id: string
+  userId?: string
   workspaceId: string
   workspaceName: string
   accountId: string

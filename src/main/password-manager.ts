@@ -188,11 +188,10 @@ export class PasswordManager {
         targetWsId = acc.workspaceId
       } else if (
         !targetWsId ||
-        !wsIds.has(targetWsId) ||
         targetWsId === 'workspace-default-personal' ||
         targetWsId === 'default-ws'
       ) {
-        // 2. If current workspaceId is invalid/legacy and there is only 1 user workspace, assign to it
+        // 2. If current workspaceId is empty/legacy and there is only 1 user workspace, assign to it
         if (workspaces.length === 1) {
           targetWsId = workspaces[0].id
         }
@@ -213,7 +212,8 @@ export class PasswordManager {
 
   listSummaries(workspaces: Workspace[], accounts: AccountInfo[]): CredentialSummary[] {
     this.reconcileWorkspaceIds(workspaces, accounts)
-    const credentials = this.store.get('credentials') || []
+    const allowedWsIds = new Set(workspaces.map((w) => w.id))
+    const credentials = (this.store.get('credentials') || []).filter((c) => allowedWsIds.has(c.workspaceId))
     const wsMap = new Map(workspaces.map((w) => [w.id, w.name]))
     const accMap = new Map(accounts.map((a) => [a.id, a]))
 

@@ -193,6 +193,7 @@ export default function App() {
           console.warn('[LOGOUT][APPS] Partial connected-app logout errors:', result.errors)
         }
       }
+      await window.socialHub.clearUserActivityOnLogout?.().catch(() => {})
       await window.socialHub.setCurrentUser(null)
       setActiveCallCount(0)
       await logoutUser()

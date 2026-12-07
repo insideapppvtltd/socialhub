@@ -115,21 +115,34 @@ export function registerIpc(
     const overlay = views.getOverlayWebContents?.()
     if (overlay) overlay.send('hub:passwords-updated', payload)
   }
+  const isWorkspaceAuthorized = (workspaceId: string): boolean => {
+    if (!accounts.getCurrentUser() || !workspaceId) return false
+    return Boolean(accounts.getWorkspace(workspaceId))
+  }
   ipcMain.handle('hub:passwords-list', (event) => {
     guard(event)
+    if (!accounts.getCurrentUser()) return []
     return passwordManager?.listSummaries(accounts.listWorkspaces(), accounts.list()) ?? []
   })
   ipcMain.handle('hub:passwords-get-password', (event, id: unknown) => {
     guard(event)
     if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid credential ID.')
     if (!passwordManager) throw new Error('Password manager is not available.')
-    return passwordManager.getDecryptedPassword(id.trim())
+    const cred = passwordManager.getCredential(id.trim())
+    if (!cred || !isWorkspaceAuthorized(cred.workspaceId)) {
+      throw new Error('Access denied: workspace isolation violation.')
+    }
+    return passwordManager.getDecryptedPassword(id.trim(), cred.workspaceId)
   })
   ipcMain.handle('hub:passwords-copy-password', (event, id: unknown) => {
     guard(event)
     if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid credential ID.')
     if (!passwordManager) throw new Error('Password manager is not available.')
-    const plain = passwordManager.getDecryptedPassword(id.trim())
+    const cred = passwordManager.getCredential(id.trim())
+    if (!cred || !isWorkspaceAuthorized(cred.workspaceId)) {
+      throw new Error('Access denied: workspace isolation violation.')
+    }
+    const plain = passwordManager.getDecryptedPassword(id.trim(), cred.workspaceId)
     clipboard.writeText(plain)
     return true
   })
@@ -144,8 +157,11 @@ export function registerIpc(
     const username = typeof data.username === 'string' ? data.username : ''
     const password = typeof data.password === 'string' && data.password.trim() ? data.password : undefined
     const existingCred = passwordManager.getCredential(data.id.trim())
+    if (!existingCred || !isWorkspaceAuthorized(existingCred.workspaceId)) {
+      throw new Error('Access denied: workspace isolation violation.')
+    }
     const updated = passwordManager.updateCredential(data.id.trim(), username, password)
-    broadcastPasswordsUpdated({ workspaceId: existingCred?.workspaceId })
+    broadcastPasswordsUpdated({ workspaceId: existingCred.workspaceId })
     return updated
   })
   ipcMain.handle('hub:passwords-delete', (event, id: unknown) => {
@@ -153,9 +169,12 @@ export function registerIpc(
     if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid credential ID.')
     if (!passwordManager) throw new Error('Password manager is not available.')
     const existingCred = passwordManager.getCredential(id.trim())
+    if (!existingCred || !isWorkspaceAuthorized(existingCred.workspaceId)) {
+      throw new Error('Access denied: workspace isolation violation.')
+    }
     const deleted = passwordManager.deleteCredential(id.trim())
     if (deleted) {
-      broadcastPasswordsUpdated({ workspaceId: existingCred?.workspaceId })
+      broadcastPasswordsUpdated({ workspaceId: existingCred.workspaceId })
     }
     return deleted
   })
@@ -203,6 +222,9 @@ export function registerIpc(
     if (typeof data.workspaceId !== 'string' || !data.workspaceId.trim()) {
       throw new Error('Workspace ID is required.')
     }
+    if (!isWorkspaceAuthorized(data.workspaceId.trim())) {
+      throw new Error('Access denied: workspace isolation violation.')
+    }
     const remoteRecords = Array.isArray(data.remoteRecords) ? (data.remoteRecords as any[]) : []
     passwordManager.reconcileWorkspaceIds(accounts.listWorkspaces(), accounts.list())
     const result = passwordManager.syncWorkspaceCredentialsWithCloud(data.workspaceId.trim(), remoteRecords)
@@ -216,6 +238,10 @@ export function registerIpc(
     if (!passwordManager) throw new Error('Password manager is not available.')
     if (typeof credentialId !== 'string' || !credentialId.trim()) {
       throw new Error('Credential ID is required.')
+    }
+    const cred = passwordManager.getCredential(credentialId.trim())
+    if (!cred || !isWorkspaceAuthorized(cred.workspaceId)) {
+      throw new Error('Access denied: workspace isolation violation.')
     }
     return passwordManager.encryptCredentialForCloud(credentialId.trim())
   })
@@ -350,6 +376,17 @@ export function registerIpc(
     guard(event)
     return views.logoutConnectedApps()
   })
+  ipcMain.handle('hub:clear-user-activity-on-logout', (event) => {
+    guard(event)
+    const uid = accounts.getCurrentUser()
+    if (uid) {
+      accounts.clearNotificationsForUser(uid)
+      accounts.clearDownloadsForUser(uid)
+      notifications.dismissAllCalls()
+      broadcastNotifications()
+      broadcastDownloads()
+    }
+  })
   ipcMain.handle('hub:set-current-user', (event, uid: unknown) => {
     guard(event)
     const userUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null
@@ -361,6 +398,7 @@ export function registerIpc(
     }
     window.webContents.send('hub:state', getState())
     broadcastNotifications()
+    broadcastDownloads()
     broadcastPasswordsUpdated()
     return getState()
   })
@@ -380,6 +418,8 @@ export function registerIpc(
       for (const removedWsId of result.removed) {
         passwordManager?.deleteForWorkspace(removedWsId)
       }
+      broadcastPasswordsUpdated()
+      broadcastNotifications()
     }
     if (result.added.length > 0 || result.removed.length > 0 || result.updated.length > 0) {
       if (!window.isDestroyed()) window.webContents.send('hub:state', getState())
@@ -787,6 +827,7 @@ export function registerIpc(
   })
   ipcMain.on('social:chat-notification', (event, payload: unknown) => {
     if (!accounts.getCurrentUser()) return
+    const currentUid = accounts.getCurrentUser() ?? undefined
     const senderFrame = event.senderFrame
     if (!senderFrame || senderFrame !== event.sender.mainFrame) {
       console.warn('Rejected chat-notification IPC: sender frame is not the main frame.')
@@ -839,6 +880,7 @@ export function registerIpc(
     }
 
     accounts.addNotification({
+      userId: currentUid,
       workspaceId: account.workspaceId,
       workspaceName,
       accountId: account.id,
@@ -879,6 +921,7 @@ export function registerIpc(
   })
   ipcMain.on('hub:incoming-call-start', (event, payload: unknown) => {
     if (!accounts.getCurrentUser()) return
+    const currentUid = accounts.getCurrentUser() ?? undefined
     const senderFrame = event.senderFrame
     if (!senderFrame || senderFrame !== event.sender.mainFrame) {
       console.warn('[CALL][IPC] Rejected incoming-call-start: sender frame is not the main frame')
@@ -929,6 +972,7 @@ export function registerIpc(
       if (!existingCall) {
         const workspace = accounts.getWorkspace(account.workspaceId)
         accounts.addNotification({
+          userId: currentUid,
           workspaceId: account.workspaceId,
           workspaceName: workspace?.name ?? 'Workspace',
           accountId: account.id,

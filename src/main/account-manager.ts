@@ -138,7 +138,9 @@ export class AccountManager {
   }
 
   private reconcileInterruptedDownloads(): void {
-    const current = this.getDownloads()
+    const raw = store.get('downloads')
+    if (!Array.isArray(raw)) return
+    const current = pruneDownloads(raw)
     let changed = false
     const updated = current.map((d) => {
       if (d.state === 'progressing') {
@@ -147,7 +149,7 @@ export class AccountManager {
       }
       return d
     })
-    if (changed) {
+    if (changed || updated.length !== raw.length) {
       store.set('downloads', updated)
     }
   }
@@ -268,14 +270,23 @@ export class AccountManager {
         lw.ownerId === this.currentUserUid ||
         owners[lw.id] === this.currentUserUid ||
         (Array.isArray(lw.memberIds) && lw.memberIds.includes(this.currentUserUid))
-      if (isUserWs) {
-        if (!remoteMap.has(lw.id)) {
-          // Workspace does not exist in remote authorized workspaces - remove it
+      if (isUserWs && !remoteMap.has(lw.id)) {
+        const ownerId = lw.ownerId || owners[lw.id]
+        if (ownerId && ownerId !== this.currentUserUid) {
+          // Collaborator lost access: revoke this user's membership without deleting the owner's workspace
           removed.push(lw.id)
-          delete owners[lw.id]
           this.removeNotificationsForWorkspace(lw.id)
+          toKeep.push({
+            ...lw,
+            memberIds: (lw.memberIds || []).filter((id) => id !== this.currentUserUid)
+          })
           continue
         }
+        // Owner deleted the workspace remotely - remove it
+        removed.push(lw.id)
+        delete owners[lw.id]
+        this.removeNotificationsForWorkspace(lw.id)
+        continue
       }
       toKeep.push(lw)
     }
@@ -767,10 +778,16 @@ export class AccountManager {
 
   // --- Notifications Center ---
 
-  getNotifications(): HubNotificationItem[] {
+  private getAllStoredNotifications(): HubNotificationItem[] {
     const raw = store.get('notifications')
     if (!Array.isArray(raw)) return []
     return pruneNotifications(raw).filter((item) => item.type !== 'download')
+  }
+
+  getNotifications(): HubNotificationItem[] {
+    const uid = this.currentUserUid
+    if (!uid) return []
+    return this.getAllStoredNotifications().filter((item) => item.userId === uid)
   }
 
   addNotification(
@@ -780,8 +797,10 @@ export class AccountManager {
       read?: boolean
     }
   ): HubNotificationItem {
+    const ownerUid = item.userId || this.currentUserUid || this.getWorkspaceOwner(item.workspaceId)
     const newItem: HubNotificationItem = {
       id: item.id || randomUUID(),
+      userId: ownerUid || undefined,
       workspaceId: item.workspaceId,
       workspaceName: item.workspaceName,
       accountId: item.accountId,
@@ -797,23 +816,31 @@ export class AccountManager {
       callType: item.callType
     }
 
-    const current = this.getNotifications()
+    if (!ownerUid) {
+      return newItem
+    }
+
+    const current = this.getAllStoredNotifications()
     const updated = pruneNotifications([newItem, ...current])
     store.set('notifications', updated)
     return newItem
   }
 
   updateNotificationTitle(id: string, title: string): void {
-    const current = this.getNotifications()
-    const updated = current.map((n) => (n.id === id ? { ...n, title: title.trim().slice(0, 100) } : n))
+    const uid = this.currentUserUid
+    if (!uid) return
+    const current = this.getAllStoredNotifications()
+    const updated = current.map((n) => (n.id === id && n.userId === uid ? { ...n, title: title.trim().slice(0, 100) } : n))
     store.set('notifications', updated)
   }
 
   updateCallNotificationCaller(callId: string, accountId: string, callerName: string): boolean {
-    const current = this.getNotifications()
+    const uid = this.currentUserUid
+    if (!uid) return false
+    const current = this.getAllStoredNotifications()
     let found = false
     const updated = current.map((n) => {
-      if (n.type === 'call' && n.tag === callId && n.accountId === accountId) {
+      if (n.userId === uid && n.type === 'call' && n.tag === callId && n.accountId === accountId) {
         found = true
         return { ...n, title: callerName.trim().slice(0, 100) }
       }
@@ -826,73 +853,111 @@ export class AccountManager {
   }
 
   markNotificationRead(id: string): void {
-    const current = this.getNotifications()
-    const updated = current.map((n) => (n.id === id ? { ...n, read: true } : n))
+    const uid = this.currentUserUid
+    if (!uid) return
+    const current = this.getAllStoredNotifications()
+    const updated = current.map((n) => (n.id === id && n.userId === uid ? { ...n, read: true } : n))
     store.set('notifications', updated)
   }
 
   markAllNotificationsRead(): void {
-    const current = this.getNotifications()
-    const updated = current.map((n) => ({ ...n, read: true }))
+    const uid = this.currentUserUid
+    if (!uid) return
+    const current = this.getAllStoredNotifications()
+    const updated = current.map((n) => (n.userId === uid ? { ...n, read: true } : n))
     store.set('notifications', updated)
   }
 
   removeNotification(id: string): void {
-    const current = this.getNotifications()
-    const updated = current.filter((n) => n.id !== id)
+    const uid = this.currentUserUid
+    if (!uid) return
+    const current = this.getAllStoredNotifications()
+    const updated = current.filter((n) => !(n.id === id && n.userId === uid))
     store.set('notifications', updated)
   }
 
   clearNotifications(): void {
-    store.set('notifications', [])
+    const uid = this.currentUserUid
+    if (!uid) return
+    this.clearNotificationsForUser(uid)
+  }
+
+  clearNotificationsForUser(uid: string): void {
+    if (!uid) return
+    const current = this.getAllStoredNotifications()
+    const updated = current.filter((n) => n.userId !== uid)
+    store.set('notifications', updated)
   }
 
   removeNotificationsForAccount(accountId: string): void {
-    const current = this.getNotifications()
-    const updated = current.filter((n) => n.accountId !== accountId)
+    const uid = this.currentUserUid
+    const current = this.getAllStoredNotifications()
+    const updated = current.filter((n) => !(n.accountId === accountId && (!uid || n.userId === uid)))
     store.set('notifications', updated)
   }
 
   removeNotificationsForWorkspace(workspaceId: string): void {
-    const current = this.getNotifications()
-    const updated = current.filter((n) => n.workspaceId !== workspaceId)
+    const uid = this.currentUserUid
+    const current = this.getAllStoredNotifications()
+    const updated = current.filter((n) => !(n.workspaceId === workspaceId && (!uid || n.userId === uid)))
     store.set('notifications', updated)
   }
 
   // --- Downloads Center ---
 
-  getDownloads(): HubDownloadItem[] {
+  private getAllStoredDownloads(): HubDownloadItem[] {
     const raw = store.get('downloads')
     if (!Array.isArray(raw)) return []
     return pruneDownloads(raw)
   }
 
+  getDownloads(): HubDownloadItem[] {
+    const uid = this.currentUserUid
+    if (!uid) return []
+    return this.getAllStoredDownloads().filter((d) => d.userId === uid)
+  }
+
   upsertDownload(item: HubDownloadItem): HubDownloadItem[] {
+    const ownerUid = item.userId || this.currentUserUid
+    if (!ownerUid) return this.getDownloads()
     const sanitized: HubDownloadItem = {
       ...item,
+      userId: ownerUid,
       filename: item.filename.trim().slice(0, 260) || 'download',
       receivedBytes: Math.max(0, Number(item.receivedBytes) || 0),
       totalBytes: Math.max(0, Number(item.totalBytes) || 0)
     }
-    const current = this.getDownloads().filter((d) => d.id !== sanitized.id)
+    const current = this.getAllStoredDownloads().filter((d) => d.id !== sanitized.id)
     const updated = pruneDownloads([sanitized, ...current])
     store.set('downloads', updated)
-    return updated
+    return this.getDownloads()
   }
 
   removeDownload(id: string): HubDownloadItem[] {
-    const current = this.getDownloads()
-    const updated = current.filter((d) => d.id !== id || d.state === 'progressing')
+    const uid = this.currentUserUid
+    if (!uid) return []
+    const current = this.getAllStoredDownloads()
+    const updated = current.filter((d) => !(d.id === id && d.userId === uid && d.state !== 'progressing'))
     store.set('downloads', updated)
-    return updated
+    return this.getDownloads()
   }
 
   clearDownloads(): HubDownloadItem[] {
-    // Preserve active in-progress downloads; never delete actual files from disk
-    const current = this.getDownloads()
-    const updated = current.filter((d) => d.state === 'progressing')
+    const uid = this.currentUserUid
+    if (!uid) return []
+    // Preserve active in-progress downloads and other users' records; never delete actual files from disk
+    const current = this.getAllStoredDownloads()
+    const updated = current.filter((d) => !(d.userId === uid && d.state !== 'progressing'))
     store.set('downloads', updated)
-    return updated
+    return this.getDownloads()
+  }
+
+  clearDownloadsForUser(uid: string): void {
+    if (!uid) return
+    // Clear only this user's download history records; never delete actual files from disk
+    const current = this.getAllStoredDownloads()
+    const updated = current.filter((d) => d.userId !== uid)
+    store.set('downloads', updated)
   }
 
   setActive(id: string): void {
