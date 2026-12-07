@@ -60,6 +60,7 @@ export interface SocialHubAPI {
   onOverlayClosed?(callback: () => void): () => void
   requestMainDialog?(kind: 'confirm-logout'): Promise<void>
   openExternalUrl?(url: string): Promise<boolean>
+  resolveFavicon?(url: string): Promise<{ dataUrl: string; scale: number; offsetX: number; offsetY: number } | null>
   onOpenMainDialog?(callback: (kind: 'confirm-logout') => void): () => void
   onState(callback: (state: HubState) => void): () => void
   onDownload(callback: (update: DownloadUpdate) => void): () => void
@@ -177,7 +178,8 @@ const api: SocialHubAPI = {
   syncWorkspaceCredentialsWithCloud: (workspaceId, remoteRecords) =>
     ipcRenderer.invoke('hub:passwords-cloud-sync-workspace', { workspaceId, remoteRecords }),
   encryptCredentialForCloud: (credentialId) => ipcRenderer.invoke('hub:passwords-cloud-encrypt-single', credentialId),
-  openExternalUrl: (url) => ipcRenderer.invoke('hub:open-external-url', url)
+  openExternalUrl: (url) => ipcRenderer.invoke('hub:open-external-url', url),
+  resolveFavicon: (url) => ipcRenderer.invoke('hub:resolve-favicon', url)
 }
 
 function subscribe<T>(channel: string, callback: (value: T) => void): () => void {

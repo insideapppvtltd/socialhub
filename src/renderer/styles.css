@@ -1351,15 +1351,19 @@ body.overlay-mode #root {
   box-shadow: inset 0 0 0 1px #0000000c;
 }
 
-.online-dot {
-  width: 9px;
-  height: 9px;
-  position: absolute;
-  bottom: 0;
-  right: -1px;
-  background: #39b978;
-  border: 2px solid var(--sidebar);
-  border-radius: 50%;
+.avatar-favicon {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+
+.account-favicon-img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+  border-radius: 4px;
+  transition: transform .12s ease-out;
 }
 
 .account-meta {

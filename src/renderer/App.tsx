@@ -2119,6 +2119,20 @@ function HubDialog({
   )
 }
 
+function getAccountFaviconCandidates(rawUrl: string): string[] {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return []
+    const origin = parsed.origin
+    return [
+      `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(origin)}&sz=64`,
+      `${origin}/favicon.ico`
+    ]
+  } catch {
+    return []
+  }
+}
+
 function AccountRow({
   account,
   active,
@@ -2130,11 +2144,79 @@ function AccountRow({
   onSelect: () => void
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
+  const faviconCandidates = useMemo(() => getAccountFaviconCandidates(account.url), [account.url])
+  const [faviconIdx, setFaviconIdx] = useState(0)
+  const [resolvedFavicon, setResolvedFavicon] = useState<{
+    dataUrl: string
+    scale: number
+    offsetX: number
+    offsetY: number
+  } | null>(null)
+  const [resolvedFailed, setResolvedFailed] = useState(false)
+
+  useEffect(() => {
+    let activeFlag = true
+    setFaviconIdx(0)
+    setResolvedFavicon(null)
+    setResolvedFailed(false)
+
+    if (typeof window.socialHub.resolveFavicon === 'function') {
+      void window.socialHub
+        .resolveFavicon(account.url)
+        .then((res) => {
+          if (activeFlag && res) {
+            setResolvedFavicon(res)
+          }
+        })
+        .catch(() => {})
+    }
+
+    return () => {
+      activeFlag = false
+    }
+  }, [account.url])
+
+  const fallbackFaviconUrl = faviconCandidates[faviconIdx]
+  const activeSrc = !resolvedFailed && resolvedFavicon ? resolvedFavicon.dataUrl : fallbackFaviconUrl
+  const activeStyle =
+    !resolvedFailed && resolvedFavicon && (resolvedFavicon.scale !== 1 || resolvedFavicon.offsetX !== 0 || resolvedFavicon.offsetY !== 0)
+      ? {
+          transform: `translate(${resolvedFavicon.offsetX}px, ${resolvedFavicon.offsetY}px) scale(${resolvedFavicon.scale})`
+        }
+      : undefined
+
   return (
     <button className={`account-row ${active ? 'active' : ''}`} onClick={onSelect} onContextMenu={onContextMenu}>
       <span className="avatar-wrap">
-        <span className="avatar" style={{ background: account.color }}>{getInitials(account.name)}</span>
-        <span className="online-dot" />
+        {activeSrc ? (
+          <span className="avatar avatar-favicon">
+            <img
+              src={activeSrc}
+              alt=""
+              className="account-favicon-img"
+              style={activeStyle}
+              referrerPolicy="no-referrer"
+              onError={() => {
+                if (!resolvedFailed && resolvedFavicon) {
+                  setResolvedFailed(true)
+                } else {
+                  setFaviconIdx((idx) => idx + 1)
+                }
+              }}
+              onLoad={(e) => {
+                if (e.currentTarget.naturalWidth === 0) {
+                  if (!resolvedFailed && resolvedFavicon) {
+                    setResolvedFailed(true)
+                  } else {
+                    setFaviconIdx((idx) => idx + 1)
+                  }
+                }
+              }}
+            />
+          </span>
+        ) : (
+          <span className="avatar" style={{ background: account.color }}>{getInitials(account.name)}</span>
+        )}
       </span>
       <span className="account-meta">
         <span className="account-name">{account.name}</span>
