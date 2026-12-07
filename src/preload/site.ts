@@ -15,6 +15,22 @@ try {
         Object.defineProperty(navProto, 'oscpu', { get: () => 'Windows NT 10.0; Win64; x64', configurable: true });
         Object.defineProperty(navProto, 'buildID', { get: () => '20181001000000', configurable: true });
         Object.defineProperty(navProto, 'webdriver', { get: () => false, configurable: true });
+
+        // Prevent automatic background/conditional WebAuthn passkey prompts on startup while preserving user-initiated passkeys
+        if (typeof window.PublicKeyCredential === 'function') {
+          window.PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false);
+        }
+        if (navigator.credentials && typeof navigator.credentials.get === 'function') {
+          const origGet = navigator.credentials.get.bind(navigator.credentials);
+          navigator.credentials.get = function(options) {
+            if (options && options.publicKey) {
+              if (options.mediation === 'conditional' || document.visibilityState === 'hidden') {
+                return Promise.reject(new DOMException('Automatic passkey prompt blocked in background or conditional mode.', 'NotAllowedError'));
+              }
+            }
+            return origGet(options);
+          };
+        }
       } catch {}
     })()`
   )
