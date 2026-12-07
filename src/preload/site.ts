@@ -1,5 +1,24 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { initInstagramNotificationsAndCallDetector } from './instagram'
+
+// Align main-world navigator properties with the Firefox identity configured on account sessions
+try {
+  void webFrame.executeJavaScript(
+    `(() => {
+      try {
+        const navProto = Object.getPrototypeOf(navigator);
+        if ('userAgentData' in navProto) {
+          Object.defineProperty(navProto, 'userAgentData', { get: () => undefined, configurable: true });
+        }
+        Object.defineProperty(navProto, 'vendor', { get: () => '', configurable: true });
+        Object.defineProperty(navProto, 'productSub', { get: () => '20100101', configurable: true });
+        Object.defineProperty(navProto, 'oscpu', { get: () => 'Windows NT 10.0; Win64; x64', configurable: true });
+        Object.defineProperty(navProto, 'buildID', { get: () => '20181001000000', configurable: true });
+        Object.defineProperty(navProto, 'webdriver', { get: () => false, configurable: true });
+      } catch {}
+    })()`
+  )
+} catch {}
 
 contextBridge.exposeInMainWorld('socialHubNotification', {
   clicked: () => ipcRenderer.send('social:notification-click'),

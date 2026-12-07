@@ -1095,7 +1095,7 @@ export class ViewManager {
       const nextHeaders: Record<string, string> = {}
       for (const [key, value] of Object.entries(details.requestHeaders)) {
         const lower = key.toLowerCase()
-        if (lower === 'user-agent' || lower.startsWith('sec-ch-ua')) continue
+        if (lower === 'user-agent' || lower.startsWith('sec-ch-ua') || lower === 'x-requested-with') continue
         nextHeaders[key] = value
       }
       nextHeaders['User-Agent'] = FIREFOX_USER_AGENT

@@ -304,4 +304,11 @@ assert.doesNotMatch(ipcSrc, /hub:open-google-browser-test/)
 assert.doesNotMatch(preloadSrc, /openGoogleBrowserTest/)
 assert.doesNotMatch(appSrc, /google-browser-test|createLongPressController|brandLongPress/)
 
+const siteSrc = readFileSync(resolve('src/preload/site.ts'), 'utf8')
+assert.match(siteSrc, /webFrame\.executeJavaScript/)
+assert.match(siteSrc, /'userAgentData'/)
+assert.match(siteSrc, /'vendor'/)
+assert.match(siteSrc, /x-requested-with|webFrame/)
+assert.match(vmSrc, /lower === 'x-requested-with'/)
+
 console.log('ALL FIREFOX IDENTITY & CLEANUP TESTS PASSED (MOCKED)')

@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   nativeTheme,
+  screen,
   shell
 } from 'electron'
 import { createRequire } from 'node:module'
@@ -78,8 +79,36 @@ if (!gotLock) {
     if (overlayContents) overlayContents.send('hub:downloads', items)
   }
 
+  function sanitizeWindowBounds(bounds: { x?: number; y?: number; width: number; height: number }) {
+    const width = Math.max(780, Number.isFinite(bounds?.width) ? Math.round(bounds.width) : 1280)
+    const height = Math.max(540, Number.isFinite(bounds?.height) ? Math.round(bounds.height) : 820)
+    const displays = screen.getAllDisplays()
+    const x = bounds?.x
+    const y = bounds?.y
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+      const visibleOnDisplay = displays.some((d) => {
+        const wa = d.workArea
+        const overlapX = Math.min(x + width, wa.x + wa.width) - Math.max(x, wa.x)
+        const overlapY = Math.min(y + height, wa.y + wa.height) - Math.max(y, wa.y)
+        return overlapX >= 100 && overlapY >= 80
+      })
+      if (visibleOnDisplay) {
+        return { x: Math.round(x), y: Math.round(y), width, height }
+      }
+    }
+    const primary = screen.getPrimaryDisplay().workArea
+    const clampedW = Math.min(width, primary.width)
+    const clampedH = Math.min(height, primary.height)
+    return {
+      x: Math.round(primary.x + Math.max(0, (primary.width - clampedW) / 2)),
+      y: Math.round(primary.y + Math.max(0, (primary.height - clampedH) / 2)),
+      width: clampedW,
+      height: clampedH
+    }
+  }
+
   function createWindow(): BrowserWindow {
-    const saved = accountManager.bounds()
+    const saved = sanitizeWindowBounds(accountManager.bounds())
     const created = new BrowserWindow({
       ...saved,
       minWidth: 780,
@@ -158,7 +187,11 @@ if (!gotLock) {
 
   function saveBounds(): void {
     if (!window || window.isMinimized() || window.isMaximized()) return
-    accountManager.saveBounds(window.getBounds())
+    const current = window.getBounds()
+    if (current.x <= -10000 || current.y <= -10000) return
+    const sanitized = sanitizeWindowBounds(current)
+    if (sanitized.x !== current.x || sanitized.y !== current.y) return
+    accountManager.saveBounds(current)
   }
 
   app.whenReady().then(async () => {
