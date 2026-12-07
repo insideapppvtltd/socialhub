@@ -17,7 +17,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AccountManager } from './account-manager'
 import { HubNotifications } from './notifications'
-import { SIDEBAR_WIDTH, TITLEBAR_HEIGHT, TOP_CHROME_HEIGHT } from '../shared/layout'
+import { SIDEBAR_WIDTH, TOP_CHROME_HEIGHT } from '../shared/layout'
 import { APP_CATALOG, resolvePlatformName, resolveCatalogAppId } from '../shared/apps'
 import type { Account, AccountNavigationState, AccountPermissions, DownloadUpdate, HubDownloadItem } from './types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
@@ -387,7 +387,7 @@ export class ViewManager {
     if (!overlay) return false
 
     const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
-    const minY = payload.panel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+    const minY = TOP_CHROME_HEIGHT + 2
     const w = Math.max(240, Math.min(Math.round(payload.bounds.width), Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)))
     const h = Math.max(160, Math.min(Math.round(payload.bounds.height), Math.max(160, contentHeight - minY - 14)))
     const x = Math.max(SIDEBAR_WIDTH + 6, Math.min(Math.round(payload.bounds.x), Math.max(SIDEBAR_WIDTH + 6, contentWidth - w - 10)))
@@ -428,7 +428,7 @@ export class ViewManager {
     if (!this.overlayOpen || !this.overlayView || this.overlayView.webContents.isDestroyed()) return
     const current = this.overlayView.getBounds()
     const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
-    const minY = this.overlayPanel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+    const minY = TOP_CHROME_HEIGHT + 2
     const maxW = Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)
     const maxH = Math.max(120, contentHeight - minY - 14)
     const nextW = typeof size.width === 'number' ? Math.max(240, Math.min(Math.round(size.width), maxW)) : current.width
@@ -1073,7 +1073,7 @@ export class ViewManager {
     if (this.overlayOpen && this.overlayView && !this.overlayView.webContents.isDestroyed()) {
       const current = this.overlayView.getBounds()
       const [contentWidth, contentHeight] = this.window.isDestroyed() ? [1200, 800] : this.window.getContentSize()
-      const minY = this.overlayPanel === 'profile' ? TITLEBAR_HEIGHT + 2 : TOP_CHROME_HEIGHT + 2
+      const minY = TOP_CHROME_HEIGHT + 2
       const maxW = Math.max(240, contentWidth - SIDEBAR_WIDTH - 16)
       const maxH = Math.max(120, contentHeight - minY - 14)
       const nextW = Math.max(240, Math.min(current.width, maxW))

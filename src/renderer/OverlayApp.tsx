@@ -43,7 +43,7 @@ const initialState: HubState = {
   activeWorkspaceId: null,
   accounts: [],
   activeAccountId: null,
-  preferences: { doNotDisturb: false, minimizeToTray: true, launchAtStartup: false, theme: 'system', accountSortBy: 'name' },
+  preferences: { doNotDisturb: false, minimizeToTray: true, launchAtStartup: true, theme: 'system', accountSortBy: 'name' },
   globalDefaultPermissions: DEFAULT_ACCOUNT_PERMISSIONS
 }
 

@@ -211,8 +211,14 @@ if (!gotLock) {
       }
       publishState()
     })
-    if (accountManager.preferences().launchAtStartup) {
-      app.setLoginItemSettings({ openAtLogin: true })
+    const desiredStartup = accountManager.preferences().launchAtStartup
+    try {
+      const currentLoginItem = app.getLoginItemSettings()
+      if (currentLoginItem.openAtLogin !== desiredStartup) {
+        app.setLoginItemSettings({ openAtLogin: desiredStartup })
+      }
+    } catch (error) {
+      console.warn('[STARTUP] Could not synchronize login item settings:', error)
     }
     window = createWindow()
     notifications = new HubNotifications(
@@ -262,7 +268,23 @@ if (!gotLock) {
         if (preferences.doNotDisturb) {
           notifications.dismissAllCalls()
         }
-        app.setLoginItemSettings({ openAtLogin: preferences.launchAtStartup })
+        try {
+          const currentLoginItem = app.getLoginItemSettings()
+          if (currentLoginItem.openAtLogin !== preferences.launchAtStartup) {
+            app.setLoginItemSettings({ openAtLogin: preferences.launchAtStartup })
+          }
+        } catch (error) {
+          console.warn('[STARTUP] Could not update login item settings:', error)
+          let actual = false
+          try {
+            actual = Boolean(app.getLoginItemSettings().openAtLogin)
+          } catch {
+            actual = false
+          }
+          if (actual !== preferences.launchAtStartup) {
+            accountManager.updatePreferences({ launchAtStartup: actual })
+          }
+        }
         publishState()
       },
       rendererUrl,

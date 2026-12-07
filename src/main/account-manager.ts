@@ -100,6 +100,7 @@ interface StoreData {
   downloads: HubDownloadItem[]
   workspaceOwners?: Record<string, string>
   activeUserWorkspaceMap?: Record<string, string>
+  preferencesMigrationVersion?: number
 }
 
 const colors = ['#25a66a', '#4a82d8', '#a16bd3', '#e08a35', '#d75d72', '#248e9a']
@@ -114,7 +115,7 @@ const store = new Store<StoreData>({
     preferences: {
       doNotDisturb: false,
       minimizeToTray: true,
-      launchAtStartup: false,
+      launchAtStartup: true,
       theme: 'system',
       accountSortBy: 'name'
     },
@@ -123,7 +124,8 @@ const store = new Store<StoreData>({
     notifications: [],
     downloads: [],
     workspaceOwners: {},
-    activeUserWorkspaceMap: {}
+    activeUserWorkspaceMap: {},
+    preferencesMigrationVersion: 0
   }
 })
 
@@ -366,7 +368,7 @@ export class AccountManager {
       store.set('preferences', {
         doNotDisturb: false,
         minimizeToTray: true,
-        launchAtStartup: false,
+        launchAtStartup: true,
         theme: 'system'
       })
     } else {
@@ -385,12 +387,28 @@ export class AccountManager {
         modPrefs = true
       }
       if (typeof updatedPrefs.launchAtStartup !== 'boolean') {
-        updatedPrefs.launchAtStartup = false
+        updatedPrefs.launchAtStartup = true
         modPrefs = true
       }
       if (modPrefs) {
         store.set('preferences', updatedPrefs as Preferences)
       }
+    }
+
+    const prefMigrationVersion = Number(store.get('preferencesMigrationVersion') ?? 0)
+    if (prefMigrationVersion < 2) {
+      const currentPrefs = (store.get('preferences') as Partial<Preferences>) || {}
+      store.set('preferences', {
+        doNotDisturb: Boolean(currentPrefs.doNotDisturb),
+        minimizeToTray: currentPrefs.minimizeToTray ?? true,
+        launchAtStartup: true,
+        theme:
+          currentPrefs.theme === 'system' || currentPrefs.theme === 'light' || currentPrefs.theme === 'dark'
+            ? currentPrefs.theme
+            : 'system',
+        accountSortBy: currentPrefs.accountSortBy === 'lastUsed' ? 'lastUsed' : 'name'
+      })
+      store.set('preferencesMigrationVersion', 2)
     }
 
     const rawNotifications = store.get('notifications') as HubNotificationItem[] | undefined
@@ -896,7 +914,7 @@ export class AccountManager {
       return {
         doNotDisturb: Boolean(raw?.doNotDisturb),
         minimizeToTray: raw?.minimizeToTray ?? true,
-        launchAtStartup: Boolean(raw?.launchAtStartup),
+        launchAtStartup: raw?.launchAtStartup ?? true,
         theme: 'system',
         accountSortBy
       }

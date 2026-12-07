@@ -92,7 +92,7 @@ const initialState: HubState = {
   activeWorkspaceId: null,
   accounts: [],
   activeAccountId: null,
-  preferences: { doNotDisturb: false, minimizeToTray: true, launchAtStartup: false, theme: 'system', accountSortBy: 'name' },
+  preferences: { doNotDisturb: false, minimizeToTray: true, launchAtStartup: true, theme: 'system', accountSortBy: 'name' },
   globalDefaultPermissions: DEFAULT_ACCOUNT_PERMISSIONS
 }
 
@@ -956,34 +956,7 @@ export default function App() {
 
   return (
     <main className="hub-shell">
-      {!isAndroid && (
-        <header className="app-titlebar">
-          <div className="app-titlebar-left">
-            <img className="app-titlebar-icon" src={hubLogo} alt="" />
-            <span className="app-titlebar-title">Social Hub</span>
-          </div>
-          <div className="app-titlebar-right">
-            <button
-              ref={profileBtnRef}
-              type="button"
-              className={`app-profile-btn profile-nav-btn ${profileMenuOpen ? 'active' : ''}`}
-              onClick={() => void toggleFloatingPanel('profile')}
-              title={firebaseUser.displayName || firebaseUser.email || 'Profile & Settings'}
-              aria-label="Social HUB Profile and settings"
-              aria-haspopup="menu"
-              aria-expanded={profileMenuOpen}
-            >
-              {firebaseUser.photoURL ? (
-                <img src={firebaseUser.photoURL} alt="" className="toolbar-profile-avatar" referrerPolicy="no-referrer" />
-              ) : (
-                <span className="toolbar-profile-fallback">
-                  <UserIcon size={13} />
-                </span>
-              )}
-            </button>
-          </div>
-        </header>
-      )}
+      {!isAndroid && <header className="app-titlebar" aria-hidden="true" />}
 
       <header className="mobile-top-bar">
         <button
@@ -1363,6 +1336,24 @@ export default function App() {
               {unreadNotificationsCount > 0 && (
                 <span className="toolbar-nav-badge notifications-unread-badge">
                   {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+            <button
+              ref={profileBtnRef}
+              type="button"
+              className={`browser-nav-copy-btn toolbar-nav-btn profile-nav-btn ${profileMenuOpen ? 'active' : ''}`}
+              onClick={() => void toggleFloatingPanel('profile')}
+              title={firebaseUser.displayName || firebaseUser.email || 'Profile & Settings'}
+              aria-label="Social HUB Profile and settings"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+            >
+              {firebaseUser.photoURL ? (
+                <img src={firebaseUser.photoURL} alt="" className="toolbar-profile-avatar" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="toolbar-profile-fallback">
+                  <UserIcon size={13} />
                 </span>
               )}
             </button>
