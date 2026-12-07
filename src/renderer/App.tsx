@@ -318,9 +318,11 @@ export default function App() {
     const offNotifications = window.socialHub.onNotifications((items) => {
       if (active) setNotifications(items)
     })
-    void fetchAppRemoteConfig().then((values) => {
-      if (active) setRemoteConfig(values)
-    })
+    if (!window.socialHub.openFloatingOverlay) {
+      void fetchAppRemoteConfig().then((values) => {
+        if (active) setRemoteConfig(values)
+      })
+    }
     const offDownloads = window.socialHub.onDownloads?.((items) => {
       if (active) setDownloads(items)
     })

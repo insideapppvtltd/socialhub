@@ -130,15 +130,79 @@ function sanitizeRemoteConfigUrl(raw: string, fallback: string): string {
   return fallback
 }
 
+export const REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS = 24 * 60 * 60 * 1000
+const REMOTE_CONFIG_CACHE_KEY = 'socialhub:remote-config-cache:v1'
+
 let remoteConfigInstance: RemoteConfig | null = null
+let cachedRemoteConfigValues: RemoteConfigValues | null = null
+let remoteConfigFetchPromise: Promise<RemoteConfigValues> | null = null
 
 export function getFirebaseRemoteConfig(): RemoteConfig {
   if (remoteConfigInstance) return remoteConfigInstance
   const rc = getRemoteConfig(getOrInitFirebaseApp())
   rc.defaultConfig = { ...REMOTE_CONFIG_DEFAULTS }
-  rc.settings.minimumFetchIntervalMillis = import.meta.env.DEV ? 60_000 : 3_600_000
+  rc.settings.minimumFetchIntervalMillis = REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS
   remoteConfigInstance = rc
   return rc
+}
+
+function readCachedRemoteConfigFromStorage(): RemoteConfigValues | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(REMOTE_CONFIG_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { fetchedAt?: number; values?: Partial<RemoteConfigValues> }
+    if (
+      typeof parsed?.fetchedAt !== 'number' ||
+      Date.now() - parsed.fetchedAt >= REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS ||
+      !parsed.values
+    ) {
+      return null
+    }
+    const defaults = getRemoteConfigDefaults()
+    return {
+      rc_int_latest_version:
+        typeof parsed.values.rc_int_latest_version === 'number' &&
+        Number.isFinite(parsed.values.rc_int_latest_version) &&
+        parsed.values.rc_int_latest_version > 0
+          ? Math.floor(parsed.values.rc_int_latest_version)
+          : defaults.rc_int_latest_version,
+      rc_str_link_feedback: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_link_feedback || ''),
+        defaults.rc_str_link_feedback
+      ),
+      rc_str_link_pp: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_link_pp || ''),
+        defaults.rc_str_link_pp
+      ),
+      rc_str_link_rating: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_link_rating || ''),
+        defaults.rc_str_link_rating
+      ),
+      rc_str_link_tnc: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_link_tnc || ''),
+        defaults.rc_str_link_tnc
+      ),
+      rc_str_link_web: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_link_web || ''),
+        defaults.rc_str_link_web
+      )
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedRemoteConfigToStorage(values: RemoteConfigValues): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(
+      REMOTE_CONFIG_CACHE_KEY,
+      JSON.stringify({ fetchedAt: Date.now(), values })
+    )
+  } catch {
+    // ignore storage quota/availability errors
+  }
 }
 
 export function readRemoteConfigValues(rc: RemoteConfig): RemoteConfigValues {
@@ -172,13 +236,34 @@ export function readRemoteConfigValues(rc: RemoteConfig): RemoteConfigValues {
 }
 
 export async function fetchAppRemoteConfig(): Promise<RemoteConfigValues> {
-  try {
-    const rc = getFirebaseRemoteConfig()
-    await fetchAndActivate(rc)
-    return readRemoteConfigValues(rc)
-  } catch (error) {
-    console.warn('[REMOTE_CONFIG] Fetch failed, using defaults:', error)
-    return getRemoteConfigDefaults()
+  if (cachedRemoteConfigValues) {
+    return cachedRemoteConfigValues
   }
+  const storageCached = readCachedRemoteConfigFromStorage()
+  if (storageCached) {
+    cachedRemoteConfigValues = storageCached
+    return storageCached
+  }
+  if (remoteConfigFetchPromise) {
+    return remoteConfigFetchPromise
+  }
+
+  remoteConfigFetchPromise = (async () => {
+    try {
+      const rc = getFirebaseRemoteConfig()
+      await fetchAndActivate(rc)
+      const values = readRemoteConfigValues(rc)
+      cachedRemoteConfigValues = values
+      writeCachedRemoteConfigToStorage(values)
+      return values
+    } catch (error) {
+      console.warn('[REMOTE_CONFIG] Fetch failed, using defaults:', error)
+      return getRemoteConfigDefaults()
+    } finally {
+      remoteConfigFetchPromise = null
+    }
+  })()
+
+  return remoteConfigFetchPromise
 }
 

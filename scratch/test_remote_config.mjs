@@ -16,12 +16,19 @@ assert.match(firebaseSrc, /rc_str_link_rating:\s*'https:\/\/www\.google\.com'/)
 assert.match(firebaseSrc, /rc_str_link_tnc:\s*'https:\/\/www\.google\.com'/)
 assert.match(firebaseSrc, /rc_str_link_web:\s*'https:\/\/www\.google\.com'/)
 
-// 2. Verify single Firebase app initialization reuse + fallback handling
+// 2. Verify single Firebase app initialization reuse + 24h fetch interval + deduplication + fallback handling
 assert.match(firebaseSrc, /function getOrInitFirebaseApp\(\)/)
 assert.match(firebaseSrc, /getRemoteConfig\(getOrInitFirebaseApp\(\)\)/)
+assert.match(firebaseSrc, /REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS\s*=\s*24 \* 60 \* 60 \* 1000/)
+assert.match(firebaseSrc, /rc\.settings\.minimumFetchIntervalMillis\s*=\s*REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS/)
+assert.doesNotMatch(firebaseSrc, /60_000|3_600_000/)
+assert.match(firebaseSrc, /cachedRemoteConfigValues/)
+assert.match(firebaseSrc, /remoteConfigFetchPromise/)
+assert.match(firebaseSrc, /readCachedRemoteConfigFromStorage/)
 assert.match(firebaseSrc, /fetchAndActivate\(rc\)/)
 assert.match(firebaseSrc, /return getRemoteConfigDefaults\(\)/)
 assert.match(firebaseSrc, /parsed\.protocol === 'https:' \|\| parsed\.protocol === 'http:'/)
+assert.match(appSrc, /if \(!window\.socialHub\.openFloatingOverlay\)/)
 
 // 3. Verify safe external-link IPC and preload bridge
 assert.match(preloadSrc, /openExternalUrl:\s*\(url\)\s*=>\s*ipcRenderer\.invoke\('hub:open-external-url',\s*url\)/)
