@@ -305,6 +305,7 @@ export default function OverlayApp() {
           onShowInFolder={(id) => void window.socialHub.showDownloadInFolder?.(id)}
           onRemove={(id) => void window.socialHub.removeDownload?.(id)}
           onClearAll={() => void window.socialHub.clearDownloads?.()}
+          onStartDrag={(id) => window.socialHub.startDownloadDrag?.(id)}
           onClose={closeOverlay}
         />
       )}

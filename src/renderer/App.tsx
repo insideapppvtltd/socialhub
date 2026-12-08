@@ -1534,6 +1534,7 @@ export default function App() {
           onShowInFolder={(id) => void handleShowDownloadInFolder(id)}
           onRemove={(id) => void handleRemoveDownload(id)}
           onClearAll={() => void handleClearDownloads()}
+          onStartDrag={(id) => window.socialHub.startDownloadDrag?.(id)}
           onClose={() => setDownloadsOpen(false)}
         />
       )}

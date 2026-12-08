@@ -4270,6 +4270,14 @@ body.overlay-mode #root {
   cursor: pointer;
 }
 
+.downloads-item[draggable="true"] {
+  cursor: grab;
+}
+
+.downloads-item[draggable="true"]:active {
+  cursor: grabbing;
+}
+
 .downloads-item-icon {
   width: 30px;
   height: 30px;

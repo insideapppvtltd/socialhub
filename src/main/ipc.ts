@@ -1,6 +1,7 @@
-import { clipboard, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, clipboard, ipcMain, nativeImage, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { resolveFaviconForUrl, resolveImageToTempFile } from './favicon'
 import fs from 'node:fs'
+import path from 'node:path'
 import type { AccountManager } from './account-manager'
 import type { HubNotifications } from './notifications'
 import type { ViewManager } from './view-manager'
@@ -739,6 +740,39 @@ export function registerIpc(
     guard(event)
     accounts.clearDownloads()
     broadcastDownloads()
+  })
+  const fallbackDragIconPath = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources', 'icon.png')
+  const loadedAppDragIcon = fs.existsSync(fallbackDragIconPath) ? nativeImage.createFromPath(fallbackDragIconPath) : nativeImage.createEmpty()
+  const defaultDragIcon = !loadedAppDragIcon.isEmpty()
+    ? loadedAppDragIcon.resize({ width: 32, height: 32 })
+    : nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAEUlEQVR42mNkIAAYRxWMJAUAEAwAAX/v7uEAAAAASUVORK5CYII=')
+  ipcMain.on('hub:start-download-drag', (event, id: unknown) => {
+    const overlayContents = views.getOverlayWebContents?.()
+    const isMain = event.sender === window.webContents
+    const isOverlay = Boolean(overlayContents && !overlayContents.isDestroyed() && event.sender === overlayContents)
+    if (!isMain && !isOverlay) return
+    if (typeof id !== 'string' || !id.trim() || id.length > 100) return
+    const item = accounts.getDownloads().find((d) => d.id === id.trim())
+    if (!item || item.state !== 'completed' || !item.path || !fs.existsSync(item.path)) return
+    let dragIcon = defaultDragIcon
+    if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(item.path)) {
+      try {
+        const thumb = nativeImage.createFromPath(item.path)
+        if (!thumb.isEmpty()) {
+          dragIcon = thumb.resize({ width: 32, height: 32 })
+        }
+      } catch {
+        dragIcon = defaultDragIcon
+      }
+    }
+    try {
+      event.sender.startDrag({
+        file: item.path,
+        icon: dragIcon
+      })
+    } catch (err) {
+      console.warn('[DOWNLOADS][DRAG] Could not start native file drag:', err)
+    }
   })
   ipcMain.handle('hub:open-floating-overlay', (event, payload: unknown) => {
     guard(event)

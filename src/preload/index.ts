@@ -80,6 +80,7 @@ export interface SocialHubAPI {
   showDownloadInFolder(id: string): Promise<{ ok: boolean; error?: string }>
   removeDownload(id: string): Promise<void>
   clearDownloads(): Promise<void>
+  startDownloadDrag?(id: string): void
   onDownloads(callback: (downloads: HubDownloadItem[]) => void): () => void
   getActiveCallStatus(): Promise<{ hasActiveCall: boolean; count: number }>
   onActiveCallStatus(callback: (status: { hasActiveCall: boolean; count: number }) => void): () => void
@@ -161,6 +162,7 @@ const api: SocialHubAPI = {
   showDownloadInFolder: (id) => ipcRenderer.invoke('hub:show-download-in-folder', id),
   removeDownload: (id) => ipcRenderer.invoke('hub:remove-download', id),
   clearDownloads: () => ipcRenderer.invoke('hub:clear-downloads'),
+  startDownloadDrag: (id) => ipcRenderer.send('hub:start-download-drag', id),
   onDownloads: (callback) => subscribe('hub:downloads', callback),
   getActiveCallStatus: () => ipcRenderer.invoke('hub:get-active-call-status'),
   onActiveCallStatus: (callback) => subscribe('hub:active-call-status', callback),

@@ -21,6 +21,7 @@ interface DownloadsCenterProps {
   onShowInFolder: (id: string) => void
   onRemove: (id: string) => void
   onClearAll: () => void
+  onStartDrag?: (id: string) => void
   onClose: () => void
 }
 
@@ -85,6 +86,7 @@ export function DownloadsCenter({
   onShowInFolder,
   onRemove,
   onClearAll,
+  onStartDrag,
   onClose
 }: DownloadsCenterProps) {
   const activeCount = downloads.filter((d) => d.state === 'progressing').length
@@ -136,6 +138,7 @@ export function DownloadsCenter({
           downloads.map((item) => {
             const Icon = getFileIcon(item.filename, item.mimeType)
             const isCompleted = item.state === 'completed'
+            const isDraggable = isCompleted && Boolean(item.path)
             const isProgressing = item.state === 'progressing'
             const sizeBytes = item.totalBytes > 0 ? item.totalBytes : item.receivedBytes
             const progressPct =
@@ -148,6 +151,16 @@ export function DownloadsCenter({
                 key={item.id}
                 role="listitem"
                 className={`downloads-item ${isCompleted ? 'clickable' : ''}`}
+                draggable={isDraggable}
+                title={isDraggable ? 'Click to open or drag into a connected app' : undefined}
+                onDragStart={(e) => {
+                  if (!isDraggable || !onStartDrag) {
+                    e.preventDefault()
+                    return
+                  }
+                  e.preventDefault()
+                  onStartDrag(item.id)
+                }}
                 onClick={() => {
                   if (isCompleted) onOpen(item.id)
                 }}
