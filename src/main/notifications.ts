@@ -1,6 +1,16 @@
 import { app, BrowserWindow, Notification, shell } from 'electron'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { DownloadUpdate, IncomingCallEvent } from './types'
+
+function escapeToastXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
 
 interface ActiveCall {
   callId: string
@@ -189,7 +199,15 @@ export class HubNotifications {
 
   notifyChat(
     account: { id: string; name: string },
-    chat: { title: string; body?: string; platformName?: string }
+    chat: {
+      title: string
+      body?: string
+      platformName?: string
+      workspaceId?: string
+      workspaceName?: string
+      appFaviconFilePath?: string
+      senderIconFilePath?: string
+    }
   ): void {
     const isInstagram = chat.platformName === 'Instagram'
     if (!this.monitoringEnabled || !Notification.isSupported()) {
@@ -200,20 +218,44 @@ export class HubNotifications {
     }
     const cleanTitle = chat.title.trim()
     if (!cleanTitle) return
-    const platform = chat.platformName?.trim()
-    const hasPlatformInLabel =
-      !platform ||
-      platform === 'Web' ||
-      platform === 'Web App' ||
-      account.name.toLowerCase().includes(platform.toLowerCase()) ||
-      cleanTitle.toLowerCase().includes(platform.toLowerCase())
-    const header = hasPlatformInLabel ? account.name : `${account.name} (${platform})`
-    const iconPath = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources', 'icon.png')
+    const workspaceName = chat.workspaceName?.trim() || 'Workspace'
+    const workspaceId = (chat.workspaceId || 'workspace').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const bodyText = chat.body?.trim() || 'New message'
+    const platformLabel =
+      chat.platformName && chat.platformName !== 'Web' && chat.platformName !== 'Web App'
+        ? chat.platformName
+        : account.name
+    const fallbackIconPath = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources', 'icon.png')
+    const primaryIconPath = chat.senderIconFilePath || chat.appFaviconFilePath || fallbackIconPath
+
+    let toastXml: string | undefined
+    if (process.platform === 'win32') {
+      const appLogoPath = chat.senderIconFilePath || chat.appFaviconFilePath
+      const appLogoUri = appLogoPath ? pathToFileURL(appLogoPath).toString() : ''
+      const appFaviconUri = chat.appFaviconFilePath ? pathToFileURL(chat.appFaviconFilePath).toString() : ''
+      toastXml = `<toast>
+        <header id="ws-${escapeToastXml(workspaceId)}" title="${escapeToastXml(workspaceName)}" arguments="ws:${escapeToastXml(workspaceId)}" />
+        <visual>
+          <binding template="ToastGeneric">
+            ${appLogoUri ? `<image placement="appLogoOverride" hint-crop="circle" src="${escapeToastXml(appLogoUri)}" />` : ''}
+            <text>${escapeToastXml(cleanTitle)}</text>
+            <text>${escapeToastXml(bodyText)}</text>
+            ${
+              appFaviconUri
+                ? `<group><subgroup hint-weight="1"><image src="${escapeToastXml(appFaviconUri)}" hint-removeMargin="true" /></subgroup><subgroup hint-weight="9"><text hint-style="captionSubtle">${escapeToastXml(platformLabel)}</text></subgroup></group>`
+                : ''
+            }
+          </binding>
+        </visual>
+      </toast>`
+    }
 
     const notification = new Notification({
-      title: `${header} – ${cleanTitle}`,
-      body: chat.body?.trim() || 'New message',
-      icon: iconPath,
+      title: cleanTitle,
+      subtitle: workspaceName,
+      body: bodyText,
+      icon: primaryIconPath,
+      toastXml,
       silent: false
     })
     notification.on('click', () => {

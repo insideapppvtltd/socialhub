@@ -1,4 +1,5 @@
-import { clipboard, ipcMain, nativeImage, net, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { clipboard, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { resolveFaviconForUrl, resolveImageToTempFile } from './favicon'
 import fs from 'node:fs'
 import type { AccountManager } from './account-manager'
 import type { HubNotifications } from './notifications'
@@ -805,85 +806,17 @@ export function registerIpc(
     await shell.openExternal(parsed.toString())
     return true
   })
-  const faviconCache = new Map<string, { dataUrl: string; scale: number; offsetX: number; offsetY: number } | null>()
   ipcMain.handle('hub:resolve-favicon', async (event, rawUrl: unknown) => {
     guard(event)
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null
-    let origin: string
-    try {
-      const parsed = new URL(rawUrl.trim())
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
-      origin = parsed.origin
-    } catch {
-      return null
+    const resolved = await resolveFaviconForUrl(rawUrl)
+    if (!resolved) return null
+    return {
+      dataUrl: resolved.dataUrl,
+      scale: resolved.scale,
+      offsetX: resolved.offsetX,
+      offsetY: resolved.offsetY
     }
-    if (faviconCache.has(origin)) {
-      return faviconCache.get(origin) ?? null
-    }
-    const candidates = [
-      `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(origin)}&sz=128`,
-      `${origin}/favicon.ico`
-    ]
-    for (const candidateUrl of candidates) {
-      try {
-        const res = await net.fetch(candidateUrl)
-        if (!res.ok) continue
-        const buf = Buffer.from(await res.arrayBuffer())
-        if (buf.length === 0) continue
-        const img = nativeImage.createFromBuffer(buf)
-        if (img.isEmpty()) continue
-        const { width: w, height: h } = img.getSize()
-        if (w <= 0 || h <= 0) continue
-
-        const bitmap = img.toBitmap()
-        const pixelAt = (px: number, py: number) => {
-          const idx = (py * w + px) * 4
-          return { b: bitmap[idx], g: bitmap[idx + 1], r: bitmap[idx + 2], a: bitmap[idx + 3] }
-        }
-        const corners = [pixelAt(0, 0), pixelAt(w - 1, 0), pixelAt(0, h - 1), pixelAt(w - 1, h - 1)]
-        const hasWhiteBg = corners.every((c) => c.a > 240 && c.r >= 245 && c.g >= 245 && c.b >= 245)
-
-        let minX = w
-        let minY = h
-        let maxX = -1
-        let maxY = -1
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const { r, g, b, a } = pixelAt(x, y)
-            if (a <= 16) continue
-            if (hasWhiteBg && r >= 245 && g >= 245 && b >= 245) continue
-            if (x < minX) minX = x
-            if (x > maxX) maxX = x
-            if (y < minY) minY = y
-            if (y > maxY) maxY = y
-          }
-        }
-
-        let scale = 1
-        let offsetX = 0
-        let offsetY = 0
-        if (maxX >= minX && maxY >= minY) {
-          const bw = maxX - minX + 1
-          const bh = maxY - minY + 1
-          const fillRatio = Math.max(bw / w, bh / h)
-          if (fillRatio > 0.05) {
-            scale = Number(Math.min(1.85, Math.max(1, 0.9 / fillRatio)).toFixed(2))
-            const centerX = (minX + maxX) / 2
-            const centerY = (minY + maxY) / 2
-            offsetX = Number((((w / 2 - centerX) / w) * 24).toFixed(2))
-            offsetY = Number((((h / 2 - centerY) / h) * 24).toFixed(2))
-          }
-        }
-
-        const resolved = { dataUrl: img.toDataURL(), scale, offsetX, offsetY }
-        faviconCache.set(origin, resolved)
-        return resolved
-      } catch {
-        // try next candidate
-      }
-    }
-    faviconCache.set(origin, null)
-    return null
   })
   ipcMain.on('hub:set-sidebar-overlay', (event, active: unknown) => {
     if (event.sender !== window.webContents) {
@@ -977,7 +910,21 @@ export function registerIpc(
 
     if (candidate.showNative === true) {
       if (views.areNotificationsEnabled(accountId)) {
-        notifications.notifyChat(account, { title, body, platformName })
+        const senderIconRaw = typeof candidate.icon === 'string' ? candidate.icon : undefined
+        void Promise.all([
+          resolveFaviconForUrl(account.url).catch(() => null),
+          resolveImageToTempFile(senderIconRaw).catch(() => undefined)
+        ]).then(([resolvedFavicon, senderIconFilePath]) => {
+          notifications.notifyChat(account, {
+            title,
+            body,
+            platformName,
+            workspaceId: account.workspaceId,
+            workspaceName,
+            appFaviconFilePath: resolvedFavicon?.filePath,
+            senderIconFilePath
+          })
+        })
       } else if (isInstagram) {
         console.log(`[INSTAGRAM-DM] Native notification suppressed for account ${accountId} (DND, mute, or blocked permission)`)
       }

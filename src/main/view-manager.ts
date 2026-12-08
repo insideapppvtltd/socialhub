@@ -1571,21 +1571,53 @@ export class ViewManager {
       await contents.executeJavaScript(
         `(() => {
           window.__socialHubAccountName = ${label};
-          const NativeNotification = window.Notification;
-          if (!NativeNotification || NativeNotification.__hubWrapped) return;
-          class HubNotification extends NativeNotification {
-            constructor(title, options) {
-              super(\`[\${window.__socialHubAccountName}] \${title}\`, options);
+          const resolveIconDataUrl = async (rawIcon) => {
+            if (!rawIcon || typeof rawIcon !== 'string') return undefined;
+            if (!rawIcon.startsWith('blob:')) return rawIcon;
+            try {
+              const res = await fetch(rawIcon);
+              const blob = await res.blob();
+              return await new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+                reader.onerror = () => resolve(undefined);
+                reader.readAsDataURL(blob);
+              });
+            } catch {
+              return undefined;
+            }
+          };
+          const emitHubNotification = (title, options) => {
+            const rawTitle = String(title || '').trim();
+            if (!rawTitle) return;
+            const rawBody = options && typeof options.body === 'string' ? options.body : '';
+            const rawTag = options && typeof options.tag === 'string' ? options.tag : undefined;
+            const rawIcon = options && typeof options.icon === 'string' ? options.icon : undefined;
+            void resolveIconDataUrl(rawIcon).then((resolvedIcon) => {
               try {
                 window.socialHubNotification?.notify({
-                  title: String(title || ''),
-                  body: options && typeof options.body === 'string' ? options.body : '',
-                  tag: options && typeof options.tag === 'string' ? options.tag : undefined,
-                  icon: options && typeof options.icon === 'string' ? options.icon : undefined
+                  title: rawTitle,
+                  body: rawBody,
+                  tag: rawTag,
+                  icon: resolvedIcon,
+                  showNative: true
                 });
               } catch (e) {}
-              this.addEventListener('click', () => window.socialHubNotification?.clicked());
+            });
+          };
+          const NativeNotification = window.Notification;
+          if (!NativeNotification || NativeNotification.__hubWrapped) return;
+          class HubNotification extends EventTarget {
+            constructor(title, options) {
+              super();
+              this.title = String(title || '');
+              this.body = options && typeof options.body === 'string' ? options.body : '';
+              this.tag = options && typeof options.tag === 'string' ? options.tag : '';
+              this.icon = options && typeof options.icon === 'string' ? options.icon : '';
+              this.data = options ? options.data : undefined;
+              emitHubNotification(title, options);
             }
+            close() {}
             static get permission() { return NativeNotification.permission; }
             static requestPermission() { return NativeNotification.requestPermission(); }
           }
@@ -1596,16 +1628,8 @@ export class ViewManager {
             const origShowNotification = ServiceWorkerRegistration.prototype.showNotification;
             if (typeof origShowNotification === 'function' && !origShowNotification.__hubWrapped) {
               const wrappedShowNotification = function(title, options) {
-                try {
-                  window.socialHubNotification?.notify({
-                    title: String(title || ''),
-                    body: options && typeof options.body === 'string' ? options.body : '',
-                    tag: options && typeof options.tag === 'string' ? options.tag : undefined,
-                    icon: options && typeof options.icon === 'string' ? options.icon : undefined,
-                    showNative: true
-                  });
-                } catch (e) {}
-                return origShowNotification.call(this, \`[\${window.__socialHubAccountName}] \${title}\`, options);
+                emitHubNotification(title, options);
+                return Promise.resolve();
               };
               Object.defineProperty(wrappedShowNotification, '__hubWrapped', { value: true });
               ServiceWorkerRegistration.prototype.showNotification = wrappedShowNotification;
