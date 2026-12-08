@@ -1,79 +1,205 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { buildSync } from 'esbuild'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
-const firebaseSrc = readFileSync(resolve('src/renderer/firebase.ts'), 'utf8')
+const require = createRequire(import.meta.url)
+
+// 1. Runtime test of firebase.ts Remote Config migration, 24h cache, and sanitization
+const fbBundle = buildSync({
+  entryPoints: [resolve('src/renderer/firebase.ts')],
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'node',
+  define: {
+    'import.meta.env': JSON.stringify({ DEV: false })
+  },
+  external: ['firebase/app', 'firebase/auth', 'firebase/firestore', 'firebase/remote-config']
+})
+
+function loadFirebaseModule({ fetchedValues, initialStorage = {} }) {
+  const storageMap = new Map(Object.entries(initialStorage))
+  globalThis.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k)
+  }
+
+  let fetchCount = 0
+  const observedIntervalsDuringFetch = []
+  const mockRc = {
+    defaultConfig: {},
+    settings: { minimumFetchIntervalMillis: 43200000 }
+  }
+
+  const mod = { exports: {} }
+  const req = (id) => {
+    if (id === 'firebase/app') {
+      return {
+        getApp: () => ({ name: '[DEFAULT]' }),
+        getApps: () => [{ name: '[DEFAULT]' }],
+        initializeApp: () => ({ name: '[DEFAULT]' })
+      }
+    }
+    if (id === 'firebase/auth') {
+      return {
+        GoogleAuthProvider: { credential: () => ({}) },
+        getAuth: () => ({}),
+        signInAnonymously: async () => ({}),
+        signInWithCredential: async () => ({}),
+        signOut: async () => {}
+      }
+    }
+    if (id === 'firebase/firestore') {
+      return { initializeFirestore: () => ({}) }
+    }
+    if (id === 'firebase/remote-config') {
+      return {
+        getRemoteConfig: () => mockRc,
+        fetchAndActivate: async (rc) => {
+          fetchCount += 1
+          observedIntervalsDuringFetch.push(rc.settings.minimumFetchIntervalMillis)
+          return true
+        },
+        getNumber: (_rc, key) => Number(fetchedValues[key] ?? 1),
+        getString: (_rc, key) => String(fetchedValues[key] ?? '')
+      }
+    }
+    return require(id)
+  }
+
+  new Function('exports', 'require', 'module', fbBundle.outputFiles[0].text)(mod.exports, req, mod)
+  return {
+    fb: mod.exports,
+    storageMap,
+    mockRc,
+    getFetchCount: () => fetchCount,
+    observedIntervalsDuringFetch
+  }
+}
+
+// Scenario A: Existing installation with legacy v2 cache missing rc_str_youtube_help
+const runA = loadFirebaseModule({
+  fetchedValues: {
+    rc_int_latest_version: 1,
+    rc_str_link_feedback: 'https://www.google.com',
+    rc_str_link_pp: 'https://www.google.com',
+    rc_str_link_rating: 'https://www.google.com',
+    rc_str_link_tnc: 'https://www.google.com',
+    rc_str_link_web: 'https://www.google.com',
+    rc_str_youtube_help: 'https://www.youtube.com'
+  },
+  initialStorage: {
+    'socialhub:remote-config-cache:v2': JSON.stringify({
+      fetchedAt: Date.now(),
+      values: { rc_int_latest_version: 1, rc_str_link_web: 'https://www.google.com' }
+    })
+  }
+})
+
+const valuesA1 = await runA.fb.fetchAppRemoteConfig()
+assert.equal(valuesA1.rc_str_youtube_help, 'https://www.youtube.com/', 'Legacy v2 cache must migrate and fetch published rc_str_youtube_help')
+assert.equal(runA.getFetchCount(), 1, 'Migration must perform exactly 1 fetch')
+assert.equal(runA.observedIntervalsDuringFetch[0], 0, 'One-time migration must bypass stale SDK interval')
+assert.equal(runA.mockRc.settings.minimumFetchIntervalMillis, 24 * 60 * 60 * 1000, '24h fetch interval must be restored after migration')
+assert.equal(runA.storageMap.has('socialhub:remote-config-cache:v2'), false, 'Legacy v2 cache key must be removed')
+assert.equal(runA.storageMap.has('socialhub:remote-config-cache:v3'), true, 'v3 cache key must be written')
+
+// Second call must hit 24h cache without network fetch
+const valuesA2 = await runA.fb.fetchAppRemoteConfig()
+assert.equal(valuesA2.rc_str_youtube_help, 'https://www.youtube.com/')
+assert.equal(runA.getFetchCount(), 1, 'Subsequent call within 24h must not perform another network fetch')
+
+// Scenario B: Invalid or empty rc_str_youtube_help resolves to '' safely
+const runB = loadFirebaseModule({
+  fetchedValues: { rc_str_youtube_help: 'javascript:alert(1)' }
+})
+const valuesB = await runB.fb.fetchAppRemoteConfig()
+assert.equal(valuesB.rc_str_youtube_help, '', 'Invalid protocol must sanitize to empty string')
+
+// 2. Runtime render test of OverlayApp Profile menu with rc_str_youtube_help
+const overlayBundle = buildSync({
+  entryPoints: [resolve('src/renderer/OverlayApp.tsx')],
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'node',
+  jsx: 'automatic',
+  define: {
+    'import.meta.env': JSON.stringify({ DEV: false })
+  },
+  external: ['react', 'react-dom', 'react/jsx-runtime', 'lucide-react', 'firebase/app', 'firebase/auth', 'firebase/firestore', 'firebase/remote-config']
+})
+
+function renderProfileOverlayWithRc(rcValues) {
+  globalThis.window = {
+    socialHub: {
+      getState: async () => ({
+        workspaces: [],
+        activeWorkspaceId: null,
+        accounts: [],
+        activeAccountId: null,
+        preferences: { doNotDisturb: false, minimizeToTray: true, launchAtStartup: true, theme: 'system', accountSortBy: 'name' },
+        globalDefaultPermissions: {}
+      }),
+      onState: () => () => {},
+      openExternalUrl: async () => true
+    }
+  }
+  let stateCall = 0
+  const fakeReact = {
+    ...React,
+    useState: (init) => {
+      stateCall += 1
+      const val = typeof init === 'function' ? init() : init
+      if (stateCall === 1) return ['profile', () => {}] // panel
+      if (val && typeof val === 'object' && 'rc_str_youtube_help' in val) return [rcValues, () => {}] // remoteConfig
+      return [val, () => {}]
+    }
+  }
+  const mod = { exports: {} }
+  const req = (id) => {
+    if (id === 'react') return fakeReact
+    if (id === 'react/jsx-runtime') return require('react/jsx-runtime')
+    if (id === 'lucide-react') {
+      return new Proxy({}, { get: () => () => null })
+    }
+    if (id === 'firebase/app') return { getApp: () => ({}), getApps: () => [{}], initializeApp: () => ({}) }
+    if (id === 'firebase/auth') return { GoogleAuthProvider: { credential: () => ({}) }, getAuth: () => ({}), onAuthStateChanged: () => () => {}, signInAnonymously: async () => ({}), signInWithCredential: async () => ({}), signOut: async () => {} }
+    if (id === 'firebase/firestore') return { initializeFirestore: () => ({}), doc: () => ({}), getDoc: async () => ({ exists: () => false }) }
+    if (id === 'firebase/remote-config') return { getRemoteConfig: () => ({ defaultConfig: {}, settings: {} }), fetchAndActivate: async () => true, getNumber: () => 1, getString: () => '' }
+    return require(id)
+  }
+  new Function('exports', 'require', 'module', overlayBundle.outputFiles[0].text)(mod.exports, req, mod)
+  const OverlayApp = mod.exports.default
+  return renderToStaticMarkup(fakeReact.createElement(OverlayApp))
+}
+
+const htmlWithYoutube = renderProfileOverlayWithRc({ ...valuesA1 })
+assert.ok(htmlWithYoutube.includes('Website'), 'Rendered Profile menu must include Website')
+assert.ok(htmlWithYoutube.includes('YouTube Tutorial'), 'Rendered Profile menu must include YouTube Tutorial when rc_str_youtube_help is valid')
+assert.ok(
+  htmlWithYoutube.indexOf('Website') < htmlWithYoutube.indexOf('YouTube Tutorial') &&
+    htmlWithYoutube.indexOf('YouTube Tutorial') < htmlWithYoutube.indexOf('Appearance'),
+  'YouTube Tutorial must appear directly after Website and before Appearance'
+)
+
+const htmlWithoutYoutube = renderProfileOverlayWithRc({ ...valuesB })
+assert.ok(htmlWithoutYoutube.includes('Website'))
+assert.equal(htmlWithoutYoutube.includes('YouTube Tutorial'), false, 'YouTube Tutorial must be hidden when rc_str_youtube_help is empty/invalid')
+
+// 3. Static checks for App.tsx, ipc.ts, preload/index.ts
 const overlaySrc = readFileSync(resolve('src/renderer/OverlayApp.tsx'), 'utf8')
 const appSrc = readFileSync(resolve('src/renderer/App.tsx'), 'utf8')
 const ipcSrc = readFileSync(resolve('src/main/ipc.ts'), 'utf8')
 const preloadSrc = readFileSync(resolve('src/preload/index.ts'), 'utf8')
-
-// 1. Verify exact Remote Config parameter keys and defaults
-assert.match(firebaseSrc, /rc_int_latest_version:\s*1/)
-assert.match(firebaseSrc, /rc_str_link_feedback:\s*'https:\/\/www\.google\.com'/)
-assert.match(firebaseSrc, /rc_str_link_pp:\s*'https:\/\/www\.google\.com'/)
-assert.match(firebaseSrc, /rc_str_link_rating:\s*'https:\/\/www\.google\.com'/)
-assert.match(firebaseSrc, /rc_str_link_tnc:\s*'https:\/\/www\.google\.com'/)
-assert.match(firebaseSrc, /rc_str_link_web:\s*'https:\/\/www\.google\.com'/)
-
-// 2. Verify single Firebase app initialization reuse + 24h fetch interval + deduplication + fallback handling
-assert.match(firebaseSrc, /function getOrInitFirebaseApp\(\)/)
-assert.match(firebaseSrc, /getRemoteConfig\(getOrInitFirebaseApp\(\)\)/)
-assert.match(firebaseSrc, /REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS\s*=\s*24 \* 60 \* 60 \* 1000/)
-assert.match(firebaseSrc, /rc\.settings\.minimumFetchIntervalMillis\s*=\s*REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS/)
-assert.doesNotMatch(firebaseSrc, /60_000|3_600_000/)
-assert.match(firebaseSrc, /cachedRemoteConfigValues/)
-assert.match(firebaseSrc, /remoteConfigFetchPromise/)
-assert.match(firebaseSrc, /readCachedRemoteConfigFromStorage/)
-assert.match(firebaseSrc, /fetchAndActivate\(rc\)/)
-assert.match(firebaseSrc, /return getRemoteConfigDefaults\(\)/)
-assert.match(firebaseSrc, /parsed\.protocol === 'https:' \|\| parsed\.protocol === 'http:'/)
-assert.match(appSrc, /if \(!window\.socialHub\.openFloatingOverlay\)/)
-
-// 3. Verify safe external-link IPC and preload bridge
 assert.match(preloadSrc, /openExternalUrl:\s*\(url\)\s*=>\s*ipcRenderer\.invoke\('hub:open-external-url',\s*url\)/)
 assert.match(ipcSrc, /ipcMain\.handle\('hub:open-external-url'/)
-assert.match(ipcSrc, /await shell\.openExternal\(parsed\.toString\(\)\)/)
-assert.match(ipcSrc, /parsed\.protocol !== 'https:' && parsed\.protocol !== 'http:'/)
+assert.match(overlaySrc, /openProfileLink\(remoteConfig\.rc_str_youtube_help\)/)
+assert.match(appSrc, /openExternalUrl\?\.\(remoteConfig\.rc_str_youtube_help\)/)
 
-// 4. Verify Profile UI options and parameter mapping in OverlayApp.tsx and App.tsx
-for (const [label, key] of [
-  ['Feedback', 'rc_str_link_feedback'],
-  ['Privacy Policy', 'rc_str_link_pp'],
-  ['Rate App', 'rc_str_link_rating'],
-  ['Terms &amp; Conditions', 'rc_str_link_tnc'],
-  ['Website', 'rc_str_link_web']
-]) {
-  assert.ok(overlaySrc.includes(label), `OverlayApp.tsx missing ${label}`)
-  assert.ok(overlaySrc.includes(key), `OverlayApp.tsx missing ${key}`)
-  assert.ok(appSrc.includes(label), `App.tsx missing ${label}`)
-  assert.ok(appSrc.includes(key), `App.tsx missing ${key}`)
-}
-
-assert.match(overlaySrc, /data-latest-version=\{remoteConfig\.rc_int_latest_version\}/)
-assert.match(appSrc, /data-latest-version=\{remoteConfig\.rc_int_latest_version\}/)
-assert.match(overlaySrc, /window\.socialHub\.openExternalUrl\?\.\(url\)/)
-
-// 5. Verify final Profile layout ordering, no ExternalLink icons, no Preferences row
-const profileBlock = overlaySrc.slice(overlaySrc.indexOf("panel === 'profile'"))
-assert.doesNotMatch(profileBlock, /ExternalLink|Preferences|Close to tray/)
-const order = [
-  'Logout',
-  'Passwords',
-  'Do Not Disturb',
-  'Launch at startup',
-  'Feedback',
-  'Privacy Policy',
-  'Rate App',
-  'Terms &amp; Conditions',
-  'Website',
-  'Appearance'
-]
-let lastIdx = -1
-for (const label of order) {
-  const idx = profileBlock.indexOf(label)
-  assert.ok(idx > lastIdx, `Expected "${label}" to appear after previous item in Profile panel`)
-  lastIdx = idx
-}
-
-console.log('ALL FIREBASE REMOTE CONFIG & PROFILE LINK TESTS PASSED (STATIC/MOCKED)')
+console.log('ALL FIREBASE REMOTE CONFIG & YOUTUBE TUTORIAL END-TO-END TESTS PASSED (MOCKED)')

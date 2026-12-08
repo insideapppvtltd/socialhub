@@ -12,6 +12,7 @@ import {
   Monitor,
   Moon,
   PhoneCall,
+  PlayCircle,
   Shield,
   Star,
   Sun,
@@ -23,7 +24,13 @@ import {
 } from 'lucide-react'
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth'
 import { DEFAULT_ACCOUNT_PERMISSIONS, type HubDownloadItem, type HubNotificationItem, type HubState, type Preferences } from '../main/types'
-import { fetchAppRemoteConfig, getFirebaseAuth, getRemoteConfigDefaults, type RemoteConfigValues } from './firebase'
+import {
+  fetchAppRemoteConfig,
+  getFirebaseAuth,
+  getRemoteConfigDefaults,
+  hasValidRemoteConfigCache,
+  type RemoteConfigValues
+} from './firebase'
 import { DownloadsCenter } from './DownloadsCenter'
 import { PasswordManager } from './PasswordManager'
 import { PermissionsPanel } from './PermissionsPanel'
@@ -130,6 +137,18 @@ export default function OverlayApp() {
       unsubAuth?.()
     }
   }, [])
+
+  useEffect(() => {
+    if (panel !== 'profile') return
+    if (hasValidRemoteConfigCache()) return
+    let active = true
+    void fetchAppRemoteConfig().then((values) => {
+      if (active) setRemoteConfig(values)
+    })
+    return () => {
+      active = false
+    }
+  }, [panel])
 
   useEffect(() => {
     if (panel !== 'profile' && panel !== 'downloads') return
@@ -467,6 +486,18 @@ export default function OverlayApp() {
                 <span>Website</span>
               </span>
             </button>
+            {remoteConfig.rc_str_youtube_help && (
+              <button
+                type="button"
+                className="profile-link-btn"
+                onClick={() => openProfileLink(remoteConfig.rc_str_youtube_help)}
+              >
+                <span className="profile-link-left">
+                  <PlayCircle size={15} />
+                  <span>YouTube Tutorial</span>
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="profile-menu-section">

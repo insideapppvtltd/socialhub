@@ -24,6 +24,7 @@ import {
   MoreVertical,
   Pencil,
   PhoneCall,
+  PlayCircle,
   Plus,
   RefreshCw,
   Shield,
@@ -1714,6 +1715,21 @@ export default function App() {
                 <span>Website</span>
               </span>
             </button>
+            {remoteConfig.rc_str_youtube_help && (
+              <button
+                type="button"
+                className="profile-link-btn"
+                onClick={() => {
+                  setProfileMenuOpen(false)
+                  void window.socialHub.openExternalUrl?.(remoteConfig.rc_str_youtube_help)
+                }}
+              >
+                <span className="profile-link-left">
+                  <PlayCircle size={15} />
+                  <span>YouTube Tutorial</span>
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="profile-menu-section">

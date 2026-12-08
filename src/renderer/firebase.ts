@@ -100,7 +100,8 @@ export const REMOTE_CONFIG_DEFAULTS = {
   rc_str_link_pp: 'https://www.google.com',
   rc_str_link_rating: 'https://www.google.com',
   rc_str_link_tnc: 'https://www.google.com',
-  rc_str_link_web: 'https://www.google.com'
+  rc_str_link_web: 'https://www.google.com',
+  rc_str_youtube_help: ''
 } as const
 
 export interface RemoteConfigValues {
@@ -110,6 +111,7 @@ export interface RemoteConfigValues {
   rc_str_link_rating: string
   rc_str_link_tnc: string
   rc_str_link_web: string
+  rc_str_youtube_help: string
 }
 
 export function getRemoteConfigDefaults(): RemoteConfigValues {
@@ -131,7 +133,11 @@ function sanitizeRemoteConfigUrl(raw: string, fallback: string): string {
 }
 
 export const REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS = 24 * 60 * 60 * 1000
-const REMOTE_CONFIG_CACHE_KEY = 'socialhub:remote-config-cache:v1'
+const LEGACY_REMOTE_CONFIG_CACHE_KEYS = [
+  'socialhub:remote-config-cache:v1',
+  'socialhub:remote-config-cache:v2'
+]
+const REMOTE_CONFIG_CACHE_KEY = 'socialhub:remote-config-cache:v3'
 
 let remoteConfigInstance: RemoteConfig | null = null
 let cachedRemoteConfigValues: RemoteConfigValues | null = null
@@ -186,6 +192,10 @@ function readCachedRemoteConfigFromStorage(): RemoteConfigValues | null {
       rc_str_link_web: sanitizeRemoteConfigUrl(
         String(parsed.values.rc_str_link_web || ''),
         defaults.rc_str_link_web
+      ),
+      rc_str_youtube_help: sanitizeRemoteConfigUrl(
+        String(parsed.values.rc_str_youtube_help || ''),
+        ''
       )
     }
   } catch {
@@ -231,7 +241,25 @@ export function readRemoteConfigValues(rc: RemoteConfig): RemoteConfigValues {
     rc_str_link_web: sanitizeRemoteConfigUrl(
       getString(rc, 'rc_str_link_web'),
       REMOTE_CONFIG_DEFAULTS.rc_str_link_web
+    ),
+    rc_str_youtube_help: sanitizeRemoteConfigUrl(
+      getString(rc, 'rc_str_youtube_help'),
+      ''
     )
+  }
+}
+
+export function hasValidRemoteConfigCache(): boolean {
+  if (cachedRemoteConfigValues) return true
+  return readCachedRemoteConfigFromStorage() !== null
+}
+
+function hasCurrentRemoteConfigCache(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true
+    return localStorage.getItem(REMOTE_CONFIG_CACHE_KEY) !== null
+  } catch {
+    return true
   }
 }
 
@@ -249,8 +277,20 @@ export async function fetchAppRemoteConfig(): Promise<RemoteConfigValues> {
   }
 
   remoteConfigFetchPromise = (async () => {
+    const rc = getFirebaseRemoteConfig()
+    const isOneTimeCacheMigration = !hasCurrentRemoteConfigCache()
     try {
-      const rc = getFirebaseRemoteConfig()
+      if (isOneTimeCacheMigration) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            for (const legacyKey of LEGACY_REMOTE_CONFIG_CACHE_KEYS) {
+              localStorage.removeItem(legacyKey)
+            }
+          }
+        } catch {}
+        // Bypass stale SDK IndexedDB interval once so newly added parameters (rc_str_youtube_help) are fetched immediately
+        rc.settings.minimumFetchIntervalMillis = 0
+      }
       await fetchAndActivate(rc)
       const values = readRemoteConfigValues(rc)
       cachedRemoteConfigValues = values
@@ -260,6 +300,7 @@ export async function fetchAppRemoteConfig(): Promise<RemoteConfigValues> {
       console.warn('[REMOTE_CONFIG] Fetch failed, using defaults:', error)
       return getRemoteConfigDefaults()
     } finally {
+      rc.settings.minimumFetchIntervalMillis = REMOTE_CONFIG_MIN_FETCH_INTERVAL_MS
       remoteConfigFetchPromise = null
     }
   })()
