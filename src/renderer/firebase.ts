@@ -17,24 +17,34 @@ import {
   type RemoteConfig
 } from 'firebase/remote-config'
 
+const measurementId = (import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '').trim()
+
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCuQgFfRHGqVa16la1wLYA9xJoXloUgsTc',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'social-hub-32839.firebaseapp.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'social-hub-32839',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:782427575896:web:152aaee895175e192adc2d'
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:782427575896:web:152aaee895175e192adc2d',
+  ...(measurementId ? { measurementId } : {})
 }
 
 export const FIREBASE_PROJECT_ID = config.projectId
 export const FIREBASE_DATABASE_ID = import.meta.env.VITE_FIREBASE_DATABASE_ID || 'default'
+export const FIREBASE_MEASUREMENT_ID = measurementId
 
 export function getFirebaseConfigError(): string | null {
-  const missing = Object.entries(config)
+  const required = {
+    apiKey: config.apiKey,
+    authDomain: config.authDomain,
+    projectId: config.projectId,
+    appId: config.appId
+  }
+  const missing = Object.entries(required)
     .filter(([, value]) => !value)
     .map(([key]) => key)
   return missing.length ? `Firebase setup is incomplete. Add these values to .env.local: ${missing.join(', ')}.` : null
 }
 
-function getOrInitFirebaseApp(): FirebaseApp {
+export function getOrInitFirebaseApp(): FirebaseApp {
   const configError = getFirebaseConfigError()
   if (configError) throw new Error(configError)
   return getApps().length ? getApp() : initializeApp(config)

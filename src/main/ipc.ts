@@ -10,6 +10,7 @@ import type { AccountPermissions, HubState, Preferences } from './types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from './types'
 import { CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
 import { cancelGoogleAuth, getGoogleIdToken } from './google-oauth'
+import { recordMainError } from './crash-reporter'
 
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -1133,6 +1134,18 @@ export function registerIpc(
       if (updated) {
         broadcastNotifications()
       }
+    }
+  })
+
+  ipcMain.on('hub:report-error', (event, payload: unknown) => {
+    try {
+      const isMain = event.sender === window.webContents
+      const overlay = views.getOverlayWebContents?.()
+      const isOverlay = Boolean(overlay && !overlay.isDestroyed() && event.sender === overlay)
+      if (!isMain && !isOverlay) return
+      recordMainError('renderer', payload)
+    } catch {
+      // ignore error-reporting failures
     }
   })
 }

@@ -42,6 +42,8 @@ import {
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth'
 import type { Account, AccountNavigationState, HubDownloadItem, HubNotificationItem, HubState, Preferences, ThemeMode, Workspace } from '../main/types'
 import { DEFAULT_ACCOUNT_PERMISSIONS } from '../main/types'
+import { extractSafeFileExtension, trackAnalyticsEvent, trackAppStartupOnce } from './analytics'
+import { initCrashReporting } from './crash-reporting'
 import { DownloadsCenter } from './DownloadsCenter'
 import { APP_CATALOG, CUSTOM_APP_ID, getCatalogApp, resolvePlatformName } from '../shared/apps'
 import { fetchAppRemoteConfig, getFirebaseAuth, getFirebaseFirestore, getRemoteConfigDefaults, logoutUser, type RemoteConfigValues } from './firebase'
@@ -143,6 +145,8 @@ export default function App() {
   const [copiedLinkAccountId, setCopiedLinkAccountId] = useState<string | null>(null)
   const [toast, setToast] = useState('')
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null)
+  const seenCompletedDownloadIdsRef = useRef<Set<string>>(new Set())
+  const lastTrackedLoginUidRef = useRef<string | null>(null)
   const [firebaseAuthChecked, setFirebaseAuthChecked] = useState(false)
   const [remoteConfig, setRemoteConfig] = useState<RemoteConfigValues>(() => getRemoteConfigDefaults())
   const toastTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -226,6 +230,7 @@ export default function App() {
         })
       }
       setDialog(null)
+      void trackAnalyticsEvent('app_added', { app_type: appId, is_custom: appId === 'custom' })
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not add app.')
     }
@@ -263,6 +268,7 @@ export default function App() {
       setState(nextState)
       setDialog(null)
       showToast(`Workspace “${ws.name}” created.`)
+      void trackAnalyticsEvent('workspace_created')
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not create workspace.')
     }
@@ -298,6 +304,8 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+    void trackAppStartupOnce()
+    void initCrashReporting()
     void window.socialHub.getState().then((next) => {
       if (active) setState(next)
     }).catch((error: unknown) => {
@@ -309,7 +317,14 @@ export default function App() {
       console.error('Could not load notifications:', error)
     })
     void window.socialHub.getDownloads?.().then((items) => {
-      if (active) setDownloads(items)
+      if (active) {
+        for (const item of items) {
+          if (item.state === 'completed') {
+            seenCompletedDownloadIdsRef.current.add(item.id)
+          }
+        }
+        setDownloads(items)
+      }
     }).catch((error: unknown) => {
       console.error('Could not load downloads:', error)
     })
@@ -326,7 +341,17 @@ export default function App() {
       })
     }
     const offDownloads = window.socialHub.onDownloads?.((items) => {
-      if (active) setDownloads(items)
+      if (active) {
+        for (const item of items) {
+          if (item.state === 'completed' && !seenCompletedDownloadIdsRef.current.has(item.id)) {
+            seenCompletedDownloadIdsRef.current.add(item.id)
+            void trackAnalyticsEvent('download_completed', {
+              file_ext: extractSafeFileExtension(item.filename)
+            })
+          }
+        }
+        setDownloads(items)
+      }
     })
     const offCallStatus = window.socialHub.onActiveCallStatus?.((status) => {
       if (active && status) setActiveCallCount(status.count)
@@ -500,6 +525,7 @@ export default function App() {
     setProfileMenuOpen(false)
         setNotificationsOpen(false)
         await window.socialHub.activateWorkspace(workspaceId)
+        void trackAnalyticsEvent('workspace_switched')
         if (firebaseUser) {
           const docData = await syncWorkspaceOnSwitch(firebaseUser, workspaceId)
           if (docData) {
@@ -592,8 +618,15 @@ export default function App() {
             } finally {
               setFirebaseUser(user)
               setFirebaseAuthChecked(true)
+              if (lastTrackedLoginUidRef.current !== user.uid) {
+                lastTrackedLoginUidRef.current = user.uid
+                void trackAnalyticsEvent('login_success', {
+                  method: user.isAnonymous ? 'anonymous' : 'google'
+                })
+              }
             }
           } else {
+            lastTrackedLoginUidRef.current = null
             resetUserSyncCache()
             const nextState = await window.socialHub.setCurrentUser(null)
             setState(nextState)
@@ -696,6 +729,16 @@ export default function App() {
           closeAllFloatingPanels()
           return
         }
+      }
+
+      if (panel === 'notifications' || panel === 'downloads' || panel === 'passwords' || panel === 'permissions') {
+        const featureMap = {
+          notifications: 'notifications_panel',
+          downloads: 'downloads_center',
+          passwords: 'password_manager',
+          permissions: 'permissions_panel'
+        } as const
+        void trackAnalyticsEvent('feature_used', { feature: featureMap[panel] })
       }
 
       setNotificationsOpen(panel === 'notifications')
@@ -1815,6 +1858,7 @@ export default function App() {
               const target = dialog.account
               void invoke(async () => {
                 await window.socialHub.removeAccount(target.id)
+                void trackAnalyticsEvent('app_removed', { app_type: target.appId })
                 if (firebaseUser) {
                   void syncAccountRemoval(firebaseUser, target.workspaceId, target.id)
                 }

@@ -16,6 +16,8 @@
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
+    "@capacitor-firebase/analytics": "^8.7.0",
+    "@capacitor-firebase/crashlytics": "^8.7.0",
     "@capacitor/core": "^8.6.3",
     "@capacitor/preferences": "^8.0.1",
     "electron-store": "^8.2.0",

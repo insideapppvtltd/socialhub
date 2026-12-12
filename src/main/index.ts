@@ -16,6 +16,7 @@ import { HubTray } from './tray'
 import type { DownloadUpdate, HubState } from './types'
 import { ViewManager } from './view-manager'
 import { PasswordManager } from './password-manager'
+import { initMainCrashReporter } from './crash-reporter'
 
 const updaterModule = createRequire(import.meta.url)('electron-updater') as typeof import('electron-updater')
 const { autoUpdater } = updaterModule
@@ -24,6 +25,7 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
+  initMainCrashReporter()
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.social-hub.desktop')
   }
